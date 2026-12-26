@@ -36,12 +36,20 @@ UNIT_TO_KW = {
     "kw": 1.0,
     "mw": 1000.0,
     "w": 0.001,
+    "j/sec": 0.001,
+    "j/s": 0.001,
+    "kj/sec": 1.0,
+    "kj/s": 1.0,
     "cal/sec": 0.0041868,
     "cal/s": 0.0041868,
     "kcal/sec": 4.1868,
     "kcal/s": 4.1868,
+    "kcal/hr": 0.001163,
+    "kcal/h": 0.001163,
     "gcal/hr": 1163.0,
     "gcal/h": 1163.0,
+    "btu/hr": 0.00029307107,
+    "btu/h": 0.00029307107,
 }
 
 
@@ -72,7 +80,9 @@ def evaluate_run(
 
     Rules verified against real Aspen outputs:
       - empty/unrun: all block statuses None and CVSTAT None (or stream_coverage < 0.5 with CVSTAT None).
-      - run_return False: Run2() explicitly failed to start/solve -> error.
+      - run_return False: Run2() explicitly returned False (failed to start/solve) -> error.
+        NOTE: run_return None means "Run2() returned None / was not called"; on Aspen Plus 41.x a
+        successful Run2() returns None, so None must NOT be treated as failure.
       - hard error: CVSTAT not in (0, None), or any BLKSTAT == 1.
       - warning: CVSTAT == 0 and at least one BLKSTAT == 2 (or non-1 nonzero block status).
         UOSSTAT / PER_ERROR / CSSTAT / PPSTAT do NOT turn this into an error.
@@ -179,10 +189,26 @@ def self_test() -> None:
 # Live COM layer (Windows + Aspen Plus only, imported lazily)
 # ---------------------------------------------------------------------------
 
-def _read_scalar(doc, path: str):
-    """Read a leaf value; skip directory/array containers whose .Value is a dummy 1."""
+def _tree_root(doc):
+    """The Apwn.Document (IHapp) object has no FindNode(); the data tree root is doc.Tree."""
     try:
-        node = doc.FindNode(path)
+        tree = doc.Tree
+        if tree is not None:
+            return tree
+    except Exception:
+        pass
+    return doc
+
+
+def _read_scalar(doc, path: str):
+    """Read a leaf value from the tree root; skip containers/arrays (their .Value is a dummy 1).
+
+    NOTE: pass the TREE ROOT (doc.Tree), not the Apwn.Document object: IHapp exposes
+    `.Tree`, and `FindNode` lives on the tree node (calling doc.FindNode raises
+    AttributeError: Apwn.Document.FindNode).
+    """
+    try:
+        node = _tree_root(doc).FindNode(path)
         if node is None:
             return None
         try:
@@ -198,7 +224,7 @@ def _read_scalar(doc, path: str):
 
 def _unit_of(doc, path: str) -> str:
     try:
-        node = doc.FindNode(path)
+        node = _tree_root(doc).FindNode(path)
         if node is None:
             return ""
         u = node.UnitString
@@ -248,8 +274,7 @@ def run_live_check(file_path: str | None, attach_path: str | None, run_model: bo
             doc = win32.DispatchEx("Apwn.Document")
             own_instance = True
             try:
-                doc.SuppressDialogs = True
-                doc.Visible = False
+                doc.SuppressDialogs = True  # OK before InitFromArchive2; Visible is NOT (raises 2002 before open)
             except Exception:
                 pass
             _open_doc_by_path(doc, str(Path(file_path).resolve()))
@@ -259,7 +284,12 @@ def run_live_check(file_path: str | None, attach_path: str | None, run_model: bo
             if not own_instance:
                 raise SystemExit("--attach is read-only and refuses --run. Open/run in Aspen yourself, or use --file with an owned instance.")
             doc.Reinit()
-            run_return = bool(doc.Run2())
+            ret = doc.Run2()
+            # Observed live (Aspen Plus 41.0 OLE service): a SUCCESSFUL Run2() returns None
+            # (no return value), not True. Never write `if not doc.Run2(): fail` — that turns a
+            # successful solve into a false failure. Only an explicit False counts as a failure;
+            # None means "no return value" and is judged by CVSTAT / block statuses / coverage.
+            run_return = None if ret is None else bool(ret)
 
         codes = {}
         for code in RUN_STATUS_CODES:
@@ -269,7 +299,7 @@ def run_live_check(file_path: str | None, attach_path: str | None, run_model: bo
             except (TypeError, ValueError):
                 codes[code] = None
 
-        blocks_root = doc.FindNode(r"\Data\Blocks")
+        blocks_root = _tree_root(doc).FindNode(r"\Data\Blocks")
         block_names = _child_names(blocks_root)
         block_statuses = {}
         block_messages = {}
@@ -284,7 +314,7 @@ def run_live_check(file_path: str | None, attach_path: str | None, run_model: bo
                 msg = _read_scalar(doc, rf"\Data\Blocks\{name}\Output\BLKMSG")
                 block_messages[name] = str(msg) if msg is not None else ""
 
-        streams_root = doc.FindNode(r"\Data\Streams")
+        streams_root = _tree_root(doc).FindNode(r"\Data\Streams")
         stream_names = _child_names(streams_root)
         total_cells = len(stream_names) * len(STREAM_CHECK_LEAVES)
         filled_cells = 0

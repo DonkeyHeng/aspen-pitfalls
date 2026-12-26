@@ -17,9 +17,9 @@ jobs:
         run: python -m py_compile scripts/*.py
       - name: Run Aspen convergence checker self-test
         run: python scripts/aspen_check.py --self-test
-      - name: Run Casebook snapshot/DB auditor self-test
-        run: python scripts/casebook_audit.py --self-test
+      - name: Run Aspen flowsheet audit self-test
+        run: python scripts/aspen_flowsheet_audit.py --self-test
       - name: Check live CLI help works cross-platform (lazy COM imports)
         run: |
           python scripts/aspen_check.py --help > /dev/null
-          python scripts/casebook_audit.py --help > /dev/null
+          python scripts/aspen_flowsheet_audit.py --help > /dev/null
