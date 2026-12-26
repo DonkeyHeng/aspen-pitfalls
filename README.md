@@ -1,124 +1,84 @@
 # chem-design-automation-pitfalls
 
-> 化工设计竞赛与工程流程模拟自动化踩坑手册，附可直接安装的 Agent Skill 与经过自测的辅助脚本。
+> **Aspen Plus 修模收敛 与 Casebook 联动的实战避坑手册 + Agent Skill**
 
 ## Overview (English)
 
-A practical, field-tested handbook and Agent Skill for chemical engineering design competitions and process-simulation/report automation. It documents real, reproducible pitfalls (and their verified fixes) in:
+A battle-tested **Agent Skill and reference handbook** for chemical engineering flowsheet simulation and design automation on Windows, focusing on **Aspen Plus** troubleshooting and **Casebook** integration:
 
-- **Aspen Plus convergence & phase behavior**: heterogeneous azeotropic dehydration (toluene/water, water/hydrocarbon mixtures under NRTL), why forcing in-column three-phase solving diverges, why **two-phase V-L columns + external decanters (`Decanter` blocks)** often work, and how to distinguish non-fatal `blkstat = 2` liquid-phase stability warnings from genuine convergence failures.
-- **Thermodynamic & stoichiometric data auditing**: verifying unknown stream/component aliases by molecular weight and boiling point, addition esterification vs. condensation esterification stoichiometry, dehydrogenation mole-number doubling, and distinguishing reactor-block conversion from cascaded block net conversion.
-- **Automated equipment selection tools (e.g. Casebook)**: why native pump/heat-exchanger auto-selection outputs must not be trusted blindly (zero piping pressure drop assumptions, missing saturation vapor pressure for NPSH, missing transport property outputs, uncorrected LMTD vs. `F`-corrected area), plus filling-fraction checks for storage tanks.
-- **Word report automation (`python-docx` + OMML + Word COM)**: cross-package image relationship remapping and part-name collisions, inherited first-line indents skewing centered cover titles (`firstLineChars`), compact section-break paragraphs and `pageBreakBefore` vs. empty page-break paragraphs, inherited Header tab stops, and OMML exponent/subscript rules.
-- **Windows / PowerShell / Office COM automation**: leftover `/Automation -Embedding` `WINWORD.EXE` processes locking `.docx` files (`PermissionError: [Errno 13]`), exact process cleanup without killing interactive user Word sessions, and `try/finally` COM lifecycle management.
+- **Aspen Plus model repair & convergence**: physical input typos cascading through pressure chains (e.g. `117 bar` vs `1.17 bar`, reverse pumps with negative head/power), distinguishing hard errors (`CVSTAT`, `BLKSTAT=1`) from soft warnings (`BLKSTAT=2` phase stability) and empty/unrun "false-green" states, converging hard-to-solve columns with two-phase V-L + external decanters instead of fragile 3-phase runs, and headless COM / `.bkp` automation traps (`.apwz` not accepted by `InitFromArchive2`, `Run2()` returning `False`, hidden save-dialog hangs on `Quit()`, RPC engine crashes isolated via per-candidate subprocesses).
+- **Casebook ↔ Aspen bridge & selection limits**: live attach semantics (Casebook only reads already-open, already-run models), fake scalar nodes vs `RES_*` leaves, container nodes returning `1`, IT-calorie (`4.1868 J`) vs thermochemical calorie (`4.184 J`), `IN_PRES` being ΔP and `RHO_LIQ` being molar density, missing `STRM_UPP` property sets (`PBUB` path differing between V11 and V12+), why native pump and heat-exchanger "selection" outputs are not design deliverables (circular Shortcut areas, missing `cp/k/μ` with misleading `unit_gaps=[]`, `1.1×H` ceiling-rounded head), and SQLite `save_snapshot` / `model_hash` / `inherit_pv` pitfalls.
 
-Everything is sanitized: no personal names, student IDs, team names, school crests, or private local paths.
+All examples are fully anonymized and generalized. The guides and `SKILL.md` body are written in Chinese; reusable helper scripts live in `scripts/` with built-in cross-platform `--self-test` suites.
 
-## 目录结构与阅读入口
+---
 
+## 中文目录与内容导航
+
+仓库围绕**Aspen 踩坑（核心）**和 **Casebook 踩坑（与 Aspen 联动的接口与选型）**两条主线展开：
+
+| 文件 | 内容重点 |
+|---|---|
+| **[SKILL.md](SKILL.md)** | 给 AI Agent 挂载的技能卡：6 大节可执行红线清单（无界面改 Aspen、判收敛、相稳定性处理、Casebook 读取与选型检查）。 |
+| **[references/01-aspen-model-repair-and-convergence.md](references/01-aspen-model-repair-and-convergence.md)** | **Aspen 核心踩坑**：① 压力链 `117 bar` 笔误传染、泵当阀用出现负扬程/负功率；② `CVSTAT`/`BLKSTAT` 正确判读（`UOSSTAT=1`/`PER_ERROR=1` 不一定失败，`Run-Status` 无 `ERRTXT`）；③ 相稳定性告警四步核查法；④ 8 批修模实测总结（干涸塔 `NEWTON`+`T-EST` 收敛、硬开三相失败改两相+塔外分相、隔离撕裂循环诊断、温启动与 `Reinit` 边界）；⑤ 无界面 COM 十大坑（`InitFromArchive2` 不支持 `.apwz`、`Run2()` 返回 False 导致 77 块全 None 假绿勾、隐藏保存框卡死 `Quit()`、子进程隔离 RPC 崩溃、`.bkp` latin-1 编码、三格式冷启动复核）；⑥ 组分缩写 ID 与反应化学计量核对。 |
+| **[references/02-casebook-aspen-reader-pitfalls.md](references/02-casebook-aspen-reader-pitfalls.md)** | **Casebook 读 Aspen 接口坑**：只读附着机制（`GetObject` vs `GetActiveObject` 报 `MK_E_UNAVAILABLE`、管理员权限/ROT 沙箱隔离、`doc.FullName` 是 exe 路径）、COM 遍历性能与 `Elements.Count>0` 容器节点返回 `1`（`PL` 假 bar 单位）、流股 `TEMP_OUT` 开关位与 `RES_*` 真值表、`B_TEMP`/`HMX_FLOW` 口径、`SOURCE/DESTINATION` 拓扑与 `IN_STRMID`/`FEED_STAGE` 键值颠倒、`Heater` 的 `side=""`、IT 卡 `4.1868` 与 ENG 单位别名、泵 `IN_PRES` 是压升且 `RHO_LIQ` 是摩尔密度、`PBUB` 物性集挂载与 V11/V12+ 路径差异。 |
+| **[references/03-casebook-selection-and-storage-limits.md](references/03-casebook-selection-and-storage-limits.md)** | **Casebook 选型与入库边界**：为什么原生泵/换热器选型不能直接交差（台账定位、`selection_head_m` 向上取整到整数米、NPSH 三态与泡点 `NPSHa≈0` 物理警报、两相门禁 vs `vap_frac=None` 按液相估算留 warning、HeatX 面积是 `Q/(U_input·LMTD·F)` 循环结果、121 条流股 cp 读到 0 条但 `unit_gaps=[]`、`mu_cp` 字段名实为粘度 cP、`F_t` 与允许压降 L2 差异）；管道模块保留边界（缺格不插值 `None`、`t<D/6`、死规则 V1）；SQLite `cases.db` 隔离与在线备份、`model_hash` 按磁盘文件哈希的顺序陷阱、`inherit_pv=True` 继承旧温度下 `p_v` 的隐患。 |
+
+## 辅助脚本（`scripts/`）
+
+两个脚本都遵循**纯函数核心与平台依赖解耦**：自测部分只用 Python 标准库，Windows / Linux（含 GitHub Actions CI）均可直接运行。真正连接 Aspen 或查询数据库时再使用对应入口。
+
+### 1. Aspen 收敛只读体检：`scripts/aspen_check.py`
+
+检查一个 `.bkp` 文件或已打开的 Aspen 模型，严格区分 `ok` / `warning`（相稳定性软告警等）/ `error` / `empty`（未运行或全 None）：
+
+```powershell
+# 离线自测（纯 Python 逻辑，跨平台可跑）
+python scripts/aspen_check.py --self-test
+
+# Windows 本机有 Aspen：无界面加载 .bkp，先 Reinit 并 Run 一次再检查（独立 DispatchEx 实例，自动退出）
+python scripts/aspen_check.py --file "D:\models\plant.bkp" --run --json result.json
+
+# 只读取已保存结果、不重新运行（默认）
+python scripts/aspen_check.py --file "D:\models\plant.bkp"
+
+# 附着桌面上已打开且已运行过的模型（只读，绝不 Quit 用户窗口）
+python scripts/aspen_check.py --attach "D:\models\plant.apw"
 ```
-chem-design-automation-pitfalls/
-├── SKILL.md                                  # Agent Skill 入口（渐进式披露索引 + 红线清单）
-├── references/                               # 中文详细手册（人类阅读 & Agent 按需读取）
-│   ├── 01-aspen-convergence-and-phase-stability.md
-│   ├── 02-composition-and-stoichiometry-audit.md
-│   ├── 03-casebook-and-equipment-selection.md
-│   ├── 04-python-docx-cover-and-omml.md
-│   └── 05-windows-com-and-powershell-pitfalls.md
-├── scripts/                                  # 可独立运行的辅助脚本（带 --self-test）
-│   ├── check_docx_quality.py                 # 纯标准库：OMML 残留字符 / XML 良构 / 禁用词检查
-│   ├── copy_docx_cover.py                    # 跨文档安全复制封面（重映射图片、清缩进、防空白页）
-│   └── export_word_pdf.py                    # Word COM 目录更新 + PDF 导出 + 自动化进程清理
-├── LICENSE
-└── .github/workflows/selftest.yml            # GitHub Actions 自动跑脚本自测
+
+退出码约定：`0` = `ok` 或 `warning`（数据可用）；`2` = `error` 或 `empty`（硬错误或没跑出结果）；`1` = 脚本自身运行异常。
+
+### 2. Casebook 快照 / 工况库选型审计：`scripts/casebook_audit.py`
+
+不启动 Aspen、不依赖第三方库，专门抓以下问题：
+- 收敛快照是否“假绿勾”（`cvstat` 为空、流股数值填充率极低）；
+- 按物料流股计算的逐模块物料平衡异常（自动排除热流股）；
+- 泵的反向负压升/负功率、`vap_frac=None` 静默按液相、`vap_frac>1e-4` 两相、缺 `p_v` 导致 NPSHa 未知、泡点近似 0 NPSH 警报；
+- 换热器的“循环面积”（`area_m2` 与 `Q/(U_design·LMTD·F)` 完全吻合，证明只是反抄 Aspen 给定 U 算出的面积）、`unit_gaps=[]` 但 `cp`/`λ`/`μ` 实际缺失、温差校正因子 `F_t` 过低；
+- 同时支持直接读 `snapshot.json` 或只读连接 Casebook 的 `cases.db`：
+
+```powershell
+python scripts/casebook_audit.py --self-test
+
+# 方式 A：读 Casebook 快照 JSON
+python scripts/casebook_audit.py snapshot.json --hx-props hx_props.json
+
+# 方式 B：只读模式连接 Casebook SQLite 工况库（mode=ro，不锁不写库）
+python scripts/casebook_audit.py --db "path/to/Casebook/data/cases.db" --case-id 12
+python scripts/casebook_audit.py --db "path/to/Casebook/data/cases.db" --latest
 ```
-
-## 详细手册目录（中文正文）
-
-1. **[Aspen Plus 收敛、共沸脱水与液相稳定性提示](references/01-aspen-convergence-and-phase-stability.md)**
-   - `CVSTAT`、`blkstat`、`converged` 与 Casebook `severity` 的区别
-   - 强非理想共沸体系为什么塔内三相容易发散，塔外分相器方案怎么搭
-   - 液相稳定性提示到底有没有影响：物料闭合、能量闭合、下游分相器复核四步法
-   - 模型锁定与独立冷启动验证
-2. **[组分代号、物料平衡与反应计量核对](references/02-composition-and-stoichiometry-audit.md)**
-   - 拼音/字母缩写不能猜：用分子量、沸点和化学计量交叉核验产品归属
-   - 烯烃加成酯化不产水、脱氢摩尔数倍增、串联块本体转化率 vs 组合表观转化率
-   - 空管体积、空时 `V/Q` 与变容反应积分停留时间的区别
-3. **[Casebook 原生选型与设备参数复核](references/03-casebook-and-equipment-selection.md)**
-   - 泵选型：裸压升扬程未计管网 `ΔZ` 与 `Σhf`、缺 `pv` 导致 NPSH 无法判定、效率小数口径
-   - 换热器：默认未开输运物性（`cp`、`λ`、`μ`）节点、`F` 温差校正面积差异、`Heater` 与双物流 `HeatX` 混排
-   - 储罐：公称容积 × 装填系数 < 所需工作容积的隐性缺口
-4. **[python-docx 封面、页眉、OMML 公式与目录](references/04-python-docx-cover-and-omml.md)**
-   - 跨文档复制封面图片关系重映射、部件名冲突与 `docPr` ID 唯一性
-   - 封面标题偏右根因：Normal 首行缩进物化（`firstLine=1446`）与清零写法
-   - 分节符段落溢出产生空白页的诊断诀窍（看页眉页脚属于哪一节）与紧凑分节符写法
-   - OMML `\mathrm{}` 不解析下划线/宏、`^{}` 漏字面量、`Header` 样式继承制表位
-5. **[Windows Word COM 与 PowerShell 工程化避坑](references/05-windows-com-and-powershell-pitfalls.md)**
-   - `PermissionError` 锁文件：精确识别并清理 `/Automation` 残留 Word 进程（不误杀用户窗口）
-   - `DispatchEx`、目录两轮更新、`Repaginate` 与 `finally: Quit()` 模板
-   - PowerShell 7 here-string 嵌套 Python 三引号解析坑、空管道返回码误判
 
 ## 作为 Agent Skill 使用
 
-本仓库根目录带有标准 `SKILL.md`（遵循渐进式披露约定：Skill 入口保持精简，详细手册放在 `references/`，辅助工具放在 `scripts/`）。
-
-把仓库克隆到任意支持 Agent Skills 的目录即可使用，例如：
+将本仓库放入你的 AI 编码/办公助手的技能目录即可自动识别 `SKILL.md`（例如支持 `skills` CLI 的环境）：
 
 ```bash
-# 方式一：通用 skills CLI（如果本地使用 npx skills 管理技能）
 npx skills add DonkeyHeng/chem-design-automation-pitfalls
 
-# 方式二：手动克隆到用户技能目录（按你的客户端约定选择其一）
+# 或者手动 clone 到通用技能目录：
 git clone https://github.com/DonkeyHeng/chem-design-automation-pitfalls.git ~/.agents/skills/chem-design-automation-pitfalls
-git clone https://github.com/DonkeyHeng/chem-design-automation-pitfalls.git ~/.claude/skills/chem-design-automation-pitfalls
 ```
 
-> 不同客户端的技能目录约定略有差异（例如 `.claude/skills`、`.agents/skills` 或客户端自带的 `.user_skills`），请以你所用客户端的官方目录为准。
+## 开源许可
 
-## 脚本直接使用（无需安装为 Skill）
-
-环境要求：Python 3.10+。只有 `copy_docx_cover.py` 和 `export_word_pdf.py` 需要第三方库：
-
-```bash
-pip install python-docx lxml pywin32   # pywin32 仅 Windows Word 导出需要
-```
-
-### 1. Word 离线质量门禁（纯标准库，无需 Word）
-
-```bash
-# 自测
-python scripts/check_docx_quality.py --self-test
-
-# 检查自己的 docx：禁用特定词，且对短英文词使用词边界匹配（避免 "AI" 误伤 "MAIN"）
-python scripts/check_docx_quality.py report.docx --forbid 代码 --forbid 脚本 --forbid-word AI --forbid-word Python
-```
-
-### 2. 跨文档复制封面模板
-
-```bash
-python scripts/copy_docx_cover.py --self-test
-
-python scripts/copy_docx_cover.py \
-  --source cover_template.docx --target my_report.docx --output out.docx \
-  --mode replace-before-sectpr --title-index 6 --title "塔设备设计说明书" \
-  --member-index 8 --note "注：本文件在原作品基础上后完善"
-```
-
-### 3. Word COM 更新目录并导出 PDF（仅 Windows）
-
-```bash
-python scripts/export_word_pdf.py --help
-# 清理残留的 /Automation Word 后台进程（默认只列出、不杀；加 --kill 才结束）
-python scripts/export_word_pdf.py --clean-automation
-```
-
-## 核心原则速览
-
-- **先验证收敛与守恒，再谈设计与出报告**：`CVSTAT=0`、进出料质量闭合、焓差与热负荷闭合是底线。
-- **软件自动选型结果一律视为“草稿”**：未输入管长/管件/位高就给出泵扬程、未给温差校正因子就给出换热面积的结果不能直接交付。
-- **跨文档复制 XML 必做三件事**：重映射外部关系（图片 `r:embed`）、重写全局唯一 ID（`docPr`）、显式清零不该继承的段落格式（`w:ind`）。
-- **所有“写完了”都必须经过渲染验证**：python-docx 写文件成功 ≠ Word 打开排版正确。导出 PDF 看页数、看封面图、看空白页和目录页码。
-
-## 免责声明
-
-本仓库记录的是特定版本软件环境（如 Aspen Plus V14 / 41.0、Microsoft Word 桌面版、Windows PowerShell 7、python-docx 1.x）下的工程实践经验。不同软件版本、物性包（NRTL / PR-BM 等）和模型设置的表现可能不同，使用时请结合自己的模型参数核实，不要把示例数值直接套用到自己的装置设计中。
+MIT License，详见 [LICENSE](LICENSE)。手册中的 Casebook 机制分析基于其 v1.11.1（2026-12-25 代码结构）公开可见的行为与接口核对整理；Aspen Plus 为 AspenTech 商业软件，本仓库与其官方无任何隶属关系。
