@@ -1,6 +1,6 @@
 ---
-name: aspen-plus-pitfalls
-description: Aspen Plus 使用、修模收敛、相稳定性告警判断、泵与换热器模拟及选型设定、结果数据树读取与无界面 COM/.bkp 自动化的实战避坑指南。当用户遇到 Aspen Plus 塔不收敛、COLUMN DRIES UP、组分平衡不收敛、Phase Stability Check 告警、压力或回流比调参异常、泵负压升/负功率、NPSHa 算出来接近 0、简捷换热器面积偏大偏小、读取 RES_TEMP/PBUB 物性节点为空、InitFromArchive2 打不开 apwz、COM 批处理进程卡死或报错等问题时使用。
+name: aspen-pitfalls
+description: Aspen Plus 使用、修模收敛、相稳定性告警判断、泵与换热器模拟及选型设定、结果数据树读取与无界面 COM/.bkp 自动化的实战避坑指南。当用户遇到 Aspen Plus 塔不收敛、COLUMN DRIES UP、组分平衡不收敛、Phase Stability Check 告警、压力或回流比调参异常、泵负压升/负功率、NPSHa 算出来接近 0、简捷换热器面积偏大偏小、读取 RES_TEMP/PBUB 物性节点为空、InitFromArchive2 打不开 apwz、COM 批处理进程卡死或报错、多线程读 COM 跨套间报错、离线解析 .bkp 结果段 LSET/IDSET/UNITSET 或 <N> 单位标签含义不明、换热器冷热侧分侧焓平衡读不出、多级压缩机 WNET/内冷负荷口径异常、物性集 MUMX/KMX 限定符或相态不全等问题时使用。
 ---
 
 # Aspen Plus 使用与自动化避坑清单
@@ -13,7 +13,7 @@ description: Aspen Plus 使用、修模收敛、相稳定性告警判断、泵�
    - 排查压力数量级笔误：`117 bar` 往往是 `1.17 bar` 漏小数点（实测造成泵扬程 1482 m、功率 131 kW 传染整条下游支路）；`101.3` 进 bar 框（应为 1.013）同理。确认 Aspen 当前「Setup → Units」单位集和你按习惯输入的单位一致。
    - 排查泵压流向：`Pump` 块出口压力设得比进口低时不会报错停机，而是算出负压升和负功率（实测 `HEAD_CAL=-85.8 m`、`BRAKE_POWER=-3.41 kW`）。降压位置应该用 `Valve` 块（`P-OUT`），不是 `Pump`。
 2. **收敛硬错误与软提示分开看**：
-   - 硬错误：`CVSTAT != 0` 或任一模块 `BLKSTAT == 1`。报错原文看模块 `Output\BLKMSG`（`Run-Status` 下没有 `ERRTXT`，长文本在 `_<runid>.sum` 的 `DSET RUN-STATUS ERRTXT`）。
+   - 硬错误：`CVSTAT != 0`（实测未收敛模型也量出 `CVSTAT=2`，不要写死 `==1`；且必须非 `None`）或任一模块 `BLKSTAT == 1`。报错原文看模块 `Output\BLKMSG`（`Run-Status` 下没有 `ERRTXT`，长文本在 `_<runid>.sum` 的 `DSET RUN-STATUS ERRTXT`）。
    - 软告警（可用但注明）：`BLKSTAT == 2`。`CSSTAT=2`、`PPSTAT=2` 是常态；`UOSSTAT=1`、`PER_ERROR=1`（有模型量出空值 `None`）在 `CVSTAT=0` 甚至模块全 `0` 时也会出现，不能单独据此判失败。附加模式下 `doc.Engine.ControlPanel` 会报错，用遍历 `BLKSTAT` 替代即可（结果与控制面板警告列表一致）。
 3. **严防“全空模型判成 0 报错”假绿勾**：
    - 从没 Run 过的 `.bkp` 里流股名和 `NSTAGE` 都在，但 `Output\RES_*` 全空、状态码全 `None`；`Run2()` 明确返回 `False` 的失败候选也会出现 77 个模块 `BLKSTAT=None`、`CVSTAT=None`。
@@ -26,7 +26,7 @@ description: Aspen Plus 使用、修模收敛、相稳定性告警判断、泵�
    - `COLUMN DRIES UP...`（干涸）：合理设 `D:F`（不超轻组分上限）、平滑合理的塔温初值 `T-EST`（塔顶低温到底板高温平滑过渡）、常压塔全塔压降 `DP-COL`（如 0.1–0.3 bar）+ 收敛算法 `NEWTON` 配 `NONIDEAL`，实测干涸塔直接降为 `BLKSTAT=0`。
    - `COMPONENT BALANCE EQUATIONS FAILED TO CONVERGE`：实测在塔内硬开三相（`NO_PHASE=3`、`L2-COMPS` 水相段 2–19 板、自由水段）配合 `AZEOTROPIC` 高回流比导致大量失败/卡死/引擎崩溃；改回**两相 V-L `NEWTON`+`NONIDEAL`**、合理 `D:F`（如 0.855–0.89）与 `BASIS_RR`（4–12 区间），并把相态分层留给塔外 `Decanter` 模块成功收敛。从三相文本改回两相时务必删净残留的 `L2-COMPS`/`L2-STAGES` 段。
    - 循环耦合与温启动：大循环回流振荡时用**断开外循环诊断法**（临时用固定边界进料替代循环回流验证塔单体收敛，再接回循环小步逼近）。大幅改结构/上次运行失败后先 `Reinit()` 清坏初值；在已收敛解附近小步扫回流比时**不要每步 Reinit**，利用上一收敛剖面温启动更快更稳。
-6. **跑通后核对质量与能量闭合**：边界进料总 `kg/h` 对总出料 `kg/h`（质量守恒永远成立；脱氢等反应摩尔总数变多不是泄漏！不要把 HEAT/WORK 流股算进质量平衡）；Heater `ΔH` 对比 `QCALC`，HeatX 冷侧 `ΔH` 对比 `HX_DUTY`，压缩机流体 `ΔH` 比轴功率小约 5% 是机械效率损失而非漏热。
+6. **跑通后核对质量与能量闭合**：边界进料总 `kg/h` 对总出料 `kg/h`（质量守恒永远成立；脱氢等反应摩尔总数变多不是泄漏！不要把 HEAT/WORK 流股算进质量平衡）；Heater `ΔH` 对比 `QCALC`，HeatX 冷侧 `ΔH` 对比 `HX_DUTY`（先确认冷热侧 `side` 已标上，否则冷侧校验直接落空），单级压缩机流体 `ΔH` 比轴功率小约 5% 是机械效率损失而非漏热；**内置级间冷却的 `MCompr`** 内冷排热 `QNET` 带走大部分压缩热（物料净焓差只有轴功率的零头），必须按 `物料 ΔH ≈ 轴功率 WNET + 内部 QNET` 核算，不能用纯 `ΔH/功率` 比值判死。
 
 ## 场景二：建模输入与泵、换热器设计衔接（详见 `references/02`）
 
@@ -46,7 +46,8 @@ description: Aspen Plus 使用、修模收敛、相稳定性告警判断、泵�
    - **简捷 Shortcut `HeatX` 面积是循环结果**：面积 `HX_AREAC2` 本身就是按你输入的 `U`（如 850 W/(m²·K)）通过 `Q/(U·LMTD·F)` 算出来的，抄去当“选型面积”等于循环论证；且 Shortcut 里 `HX_FMTD` 常为 `1.0`，没考虑实际多管程温差校正因子 `F_t`（工程要求 `F_t≥0.75`，`F_t=0.85` 会让手算面积比 Aspen 大约 18%）。正确流程：拿 Aspen 的热负荷和进出口温度 → 自己算膜系数+污垢热阻得设计 K → 算需求面积乘 `F_t` 选标准面积并留裕量 → 校核壳管侧允许压降（Aspen 简捷压降常按固定设定值走，没按结构算流体阻力）。
    - 区分 `HeatX`（两股物料，侧标 `hot`/`cold`）与 `Heater`（一股工艺物料 + 公用工程）：热流股（`HEAT`/`WORK` 类型）无 cp/导热/粘度节点，筛工艺流股时排除；蒸汽/冷却水流量按 `Q/Δh` 焓差估算，别拿工艺物料流量代替。
 6. **物性集导出（解决 `PBUB`、`cp`、导热、粘度全是 None）**：
-   - Aspen 默认不在数据树写比热/导热/粘度/泡点压力（实测 121 条流股比热读到 0 条）。必须在「Properties → Property Sets」建物性集加入 `PBUB`、`CPMX`、`VISC`、导热属性（相态选对，按 Stream 温度压力求值），挂到「Report Options → Stream → Property Sets」，**并重跑模型**才会写入 `STRM_UPP`。
+   - Aspen 默认不在数据树写比热/导热/粘度/泡点压力（实测 121 条流股比热读到 0 条）。必须在「Properties → Property Sets」建物性集加入**混合物性代号**：`PBUB`（bar）、`MUMX`（混合物粘度，`cP`，不是纯组分 `VISC`）、`CPMX`（`cal/mol-K`）、`KMX`（混合物热导，`kcal-m/hr-sqm-K`）（按泵/换热需求配齐，泵 `p_v` 必须有 `PBUB`），挂到「Report Options → Stream → Property Sets」，**并重跑模型**才会写入 `STRM_UPP`。
+   - **「限定符」页相态必须显式配 `汽相`（Vapor）与 `液相`（Liquid）两列并排**，只勾一相另一相流股物性读空，`所有相态` 展开不如显式两相稳定；在相态行第一列选 `汽相` 后，右邻空白窄格才是第二相列（右键「插入列」在相态行禁用；下拉框激活会变宽盖邻格，按 `F2` 进编辑态再点箭头选 `液相`）。
    - **在「Results Summary 表格里添加列」只在界面显示，不写数据树**，脚本照样读不到！
    - 检查物性是否齐全直接检查数值是否为 `None`——节点不存在时不报单位错误，只看错误列表为空会误判。
    - `PBUB` 路径新版本常为 `STRM_UPP\PBUB\MIXED\TOTAL`，**V11 是 `STRM_UPP\PBUB\MIXED\LIQUID`（无 `TOTAL` 层）**；`PL` 是分压目录不能当泡点压力。
@@ -74,6 +75,18 @@ description: Aspen Plus 使用、修模收敛、相稳定性告警判断、泵�
    - 批量参数候选必须**每个候选独立子进程 + 独立 `DispatchEx` + 硬超时（如 300 s）**：引擎崩溃时 COM 抛 `(-2147023170, '远程过程调用失败')`，旧实例不可复用。清理进程只杀本次新增、不在启动前 PID 集合里且 `MainWindowTitle` 为空的 `AspenPlus` 进程，绝不 `taskkill /IM` 强杀用户 GUI。
    - `.bkp` 文本是 **latin-1** 编码（禁默认 UTF-8），保留行尾单位类型码 `<20>`/`<22>`，子节分隔符 `\ \ `，初值段 `T-EST` 按 `/` 分隔板号且插在正确块段位置。`.bkp` 用连字符参数（`BASIS-RR`/`DP-COL`/`NO-PHASE`），COM `Input` 用下划线（`BASIS_RR`/`DP_COL`/`NO_PHASE`）——优先直接改 COM `Input` 节点 `Value` 并在 Run 前回读 echo 确认。
    - 正式交付前把模型保存为 `.bkp`/`.apw`/`.apwz`，**关掉当前进程重开新实例**对三个文件分别 `Reinit()` + `Run2()` 冷启动复现，确认 `CVSTAT` 和关键结果一致再交付。
+5. **离线解析已运行 `.bkp` 结果段（不启动 Aspen，详见 `references/03` §6）**：
+   - **入口硬闸**：`.apw` 是 OLE2 二进制（文件头 `D0CF11E0`）不能当文本读，提示用户在 Aspen 另存 `.bkp`；文件头 `FLAVOR "NO"` 且 **0 条 `DSET`** 是从没运行过的纯输入备份，必须与 `DSET STREAM`+`DSET BLOCK` 结果段硬闸一起 422 拒绝。报错消息只带文件名，别回显个人绝对路径。
+   - **结果数值后的 `<U>` 不是全局单位码，而是该量纲内部的 1-based 变体序号**！`<3>` 在温度后是 `K`、压力后是 `atm`、质量流量后是 `kg/hr`。量纲号 `D` 在 `IDSET` 字段的 `<D>`（如温度 22、压力 20）里，缺省 `<U>` 回退 `UNITSET` 向量对应位；官方查表位置是 **COM 树根节点 `Unit Table`**（子节点 `.Value`=量纲号 `D`，其 `Elements` 第 `U` 项 `.Name`=单位字符串），可导出成纯常量表离线换算（与 COM 误差为 0）。`Watt`/`kg/sec`/`N/sqm` 等标签写法要与换算表键加同义别名；`MMscmh` 依赖标况基准温压不猜系数；`*`/`***` 溢出留 `None`。
+   - **按位号聚合子记录**：`DSET STREAM MATERIAL <位号> <子记录>` 里位号是 `tokens[3]`（设备是 `DSET BLOCK <类型> <位号>` 的 `tokens[3]`），每条流股有 `STR_MAIN`/`RES_STR`/`STRM_XY`/`STRM_UPP` 等多条子记录，按行数算会把 121 流股数成 726 条。
+   - **`LSET`/`IDSET` 递归展开**：`%REF` 嵌套引用、括号分组、空格并列；**`A & B` 是模板 `A` 按 `len(B)` 整体重复（优先级高于空格拼接，如 18 组分 & 5 属性 = 90 槽 + 1 哨兵 = `STRM_XY` 91 值）**；`( #45 )` 是 45 槽计数模板。`@L_xxx` 编号每文件会变必须实时展开，严格 `len(字段表)==len(数值表)` 才对齐；分词用带引号保护的正则防日期字符串内空格错位。
+   - **关键键号（结合 `rcpropnu.dat` 官方编号表与 `dim` 判）**：`STR_MAIN` 焓取 `41142`(质量焓)/`2002`(摩尔焓)/`41143`(能量流 kW)；塔剖面在 `RAD_PRO2`（优先于 `RAD_PR2S`）中按 key `31` 板温/`32` 板压/`63` 液流/`64` 气流(后两项原值)/`62` 单级 duty(kW) 提取；功率 `BRAKE_POWER(16)→ELEC_POWER(17)`，多级压缩回退 `MCMP_RES` 的 `WNET(22)`（=各级功率和），热负荷 `QCALC(1)→QNET(1052)→HX_DUTY(944)`（键 1 须 `dim=13` 才是热负荷）；`CEFF(21)` 效率 `dim=None`；`IN_PRES`(183) 是压升非进口压；`BLKIN`/`BLKOUT` 首 token 是个数且含 UUID 杂质需按已知流股名过滤。
+   - **换热器冷热侧 `side` 读 `HTX_STRM`**（键 `162` HOTIN / `163` HOTOUT / `167` COLDIN / `168` COLDOUT）：`BLKIN`/`BLKOUT` 没有 `side`，不补它换热器冷侧平衡会全部静默变成 `no_data`；且 `HTX_STRM` 常排在 `BLKIN` 后面，要全部读完后统一回填 `side`。
+   - **状态码按属性键不按标签文本**：`RPTSTAT` 里有同名诱饵标签；`STATUS` 组常含 `*` 占位，只有 6 键（125~130）整组非空才采纳（完整组在 `OLDSTAT`）；`ITSTAT` 键 `115` 在 `IT` 记录；`PER_ERROR` 不参与判定不用抠。
+   - **验收要走全链路 + 脱敏**：`utilities` 是 `{名字: 记录}` dict 别误按 list 校验（读取 20 秒最后入库才报类型错最冤）；`HEAT` 能流股无 `RES_STR` 不误报缺失，从 `STR_MAIN` 的 `QCALC` 取能量流，边界 `TBEGIN/TEND` 不当流股温。`.bkp` 的 `VERS` 记录含 Windows 用户名与主机名，入库/外发强制 `user` 脱敏且同时清 `source_json.origin` 与 `model_path`。
+6. **多线程 COM 与 GUI 辅助操作纪律（详见 `references/03` §2.3、§5.5）**：
+   - COM 节点有 STA 线程亲和：用固定**单条 STA worker 线程**队列执行，线程内 `CoInitializeEx`/`CoUninitialize` 配对，跨线程只传纯 Python 句柄和 dict；命名互斥锁（`CreateMutex`/`WaitForSingleObject`）必须**同线程取锁与释放**，且只接了部分入口时其余入口仍要错开读。
+   - 桌面自动化填表用**剪贴板粘贴绕中文输入法**，每次核对单元格编辑态与行结果防触发批量粘贴弹「多个属性」「重复 ID」模态框吞掉后续点击；**切勿强杀正在与 Aspen 做 GUI/剪贴板交互的脚本进程**（会把 Aspen 主线程永久卡成未响应，只能重开实例），窗口标题读取用 `SendMessageTimeoutW` 加超时防阻塞。
 
 ## 自带辅助脚本速查
 
