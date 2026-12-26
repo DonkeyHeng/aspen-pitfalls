@@ -1,70 +1,62 @@
-# Aspen Plus 使用与修模避坑手册（aspen-pitfalls）
+# aspen-pitfalls｜Aspen Plus 软件自动化与结果读取避坑手册
 
-> **聚焦 Aspen Plus 本身使用中遇到的真实问题**：不收敛调参、相稳定性提示、压力与泵/换热器建模输入、反应计量与动力学单位、数据树读取与单位换算、无界面 COM / `.bkp` 批处理。全部来自真实工程模型踩坑实测与数据树核对，附可自测的 Python 工具。
+> **面向谁**：用代码（含 AI 辅助编程）开发 **Aspen Plus 相关软件、COM 读取器、批处理工具、离线文件解析器或 MCP/接口封装**的开发者。
+> **解决什么**：帮你避开「怎么驱动 Aspen、怎么读写参数、怎么读数据树和物性、怎么离线解析 `.bkp`、怎么判运行结果、怎么管进程/线程」上的工程实现坑，全部经真实 COM 数据树与 `.bkp` 实测核对。
+> **不包含什么**：**不讲设备选型计算**（如 NPSHa 选型公式、换热器面积与膜系数设计），也**不教工艺调参配方**（怎么设初值、回流比把塔调收敛）——本仓库专注软件与 Aspen 交互的正确性。
 
 ## Overview (English)
 
-A battle-tested **Agent Skill and practical troubleshooting handbook for Aspen Plus** users (engineers, students in chemical design competitions, and researchers doing flowsheet simulation and automation on Windows):
+`aspen-pitfalls` is an **Agent Skill and developer-focused troubleshooting handbook** for engineers building **software and AI-assisted automation around Aspen Plus on Windows** (COM wrappers, headless batch runners, offline `.bkp` parsers, and tool/MCP servers):
 
-- **Convergence, errors and phase stability**: root-cause input errors before touching solver settings (unit/decimal typos like `117 bar` vs `1.17 bar` cascading through flowsheet pressures; using a `Pump` block for pressure reduction producing negative head `-85.8 m` and negative power `-3.41 kW` instead of a `Valve`); correctly reading `CVSTAT` vs `BLKSTAT` (`0/1/2`) without false-green traps (`Run2()` returning `False` or never-run `.bkp` models producing all `None` block statuses that naive scripts miscount as "0 errors"); judging `BLKMSG` phase-stability warnings (`BLKSTAT=2`) via mass/energy closure and downstream decanter checks; field-proven RadFrac convergence recipes (`NEWTON` + `NONIDEAL`, `T-EST` temperature profiles, pressure drop, `D:F` and `BASIS_RR` ranges, why forcing 3-phase inside a column often fails versus two-phase V-L + external decanter, tear-loop isolation, warm start vs `Reinit()`).
-- **Model inputs, reaction stoichiometry, and pump / heat-exchanger design checks**: component ID vs CAS anchors and missing binary interaction parameters in non-ideal thermodynamics; RStoic/RPlug stoichiometric traps (molar-volume expansion in dehydrogenation, H₂ stoichiometry and ethanol co-product in ester hydrogenation) and kinetic unit pitfalls (activation energy `kJ/mol` vs `kJ/kmol`, Arrhenius temperature in K vs °C); pump selection pitfalls using Aspen results (Aspen stream pressures omit gravitational elevation head by default, leading to underestimated `NPSHa` unless liquid level and suction losses are accounted for; two-phase suction limits; `VFLOW` in `l/min`, `IN_PRES` being ΔP and `RHO_LIQ` molar density); Shortcut `HeatX` "circular area" (Aspen's area `HX_AREAC2` is simply computed backward from your user-input `U` such as `850 W/(m²·K)` with `HX_FMTD=1.0`), LMTD correction factor `F_t ≥ 0.75`, film-resistance based `K` design and allowable pressure-drop checks.
-- **Extracting Aspen results and headless automation**: real vs flag nodes (`TEMP_OUT` flag vs `RES_TEMP`), container nodes returning `.Value = 1` even with `bar` units (`PL`), reading `PBUB` / `MUMX` / `CPMX` / `KMX` via Property Sets (`STRM_UPP`) with explicit `Vapor` + `Liquid` phase qualifier columns, version-dependent `PBUB` paths (V11 `...\MIXED\LIQUID` vs newer `...\MIXED\TOTAL`), IT-calorie (`4.1868 J`) unit conversion, `InitFromArchive2` failing on `.apwz`, hidden save prompts hanging `Quit()`, per-candidate subprocess isolation for COM RPC engine crashes, STA single-thread COM worker & named-mutex ownership, and headless/offline parsing of run `.bkp` result sections (`LSET`/`IDSET`/`UNITSET` expansion, `(D, U)` unit variant lookup via `Unit Table`, `HTX_STRM` hot/cold sides, `MCompr` `WNET` shaft power and internal cooler `QNET` energy accounting).
+- **Run-state interpretation & false-green guards**: correctly interpreting `CVSTAT` (non-zero including `2`, never `None`), `BLKSTAT` (`0/1/2`), `CSSTAT`/`PPSTAT=2`, unreliable `PER_ERROR`/`UOSSTAT`/`ITSTAT`; why `BLKSTAT==1` counting gives false "0 errors" on never-run or failed models; `Run2()` returning `None` on success versus explicit `False`; protecting previously valid results when `Reinit()` clears data and re-run fails; tear-stream residual misreads; rejecting never-run `FLAVOR "NO"` `.bkp` files.
+- **Writing model inputs & reading component / stream-property nodes**: hyphen vs underscore parameter naming between `.bkp` and COM `Input`, `PRES` vs `DP` vs `P-OUT`, writing values in node `UnitString` with Input echo readback; reading real component IDs from stream `Output\X` or `ID_NCC` instead of `\Data\Components` folders and exact `DSET CASN CASN` anchors; enabling Property Sets (`STRM_UPP`) with `PBUB`/`MUMX`/`CPMX`/`KMX`, explicit `Vapor` + `Liquid` qualifier columns, V11 `LIQUID` vs newer `TOTAL` paths and molar/mass unit conversion chains; distinguishing `MATERIAL` vs `HEAT`/`WORK` streams and misleading field names (`IN_PRES`, `CEFF`, `RHO_LIQ`).
+- **COM data tree, units, concurrency & offline `.bkp` result-section parsing**: `doc.Tree.FindNode` vs missing `doc.FindNode`, container `.Value == 1` traps, IT calorie (`4.1868 J`) and `cal/sec-sqcm-K` (`×41868`) unit traps, `GetObject` / ROT attach rules, `Quit()` hidden save dialogs, per-candidate subprocess isolation for RPC crashes, single STA worker thread + named mutex thread ownership, GUI automation input/modal traps; and field-verified **offline parsing of run `.bkp` result segments** (`LSET`/`IDSET` recursive `&` and `#N` grammar, `(D, U)` unit-variant lookup via COM `Unit Table` with `UNITSET` fallback, `STR_MAIN`/`RES_STR`/`STRM_XY`/`RAD_PRO2` property IDs, `HTX_STRM` hot/cold `side`, `MCMP_RES` `WNET`/`QNET`, run-status key groups, end-to-end persistence type contracts and personal-info sanitization).
 
-All cases are anonymized and generalized. The handbook and `SKILL.md` are written in Chinese; helper scripts in `scripts/` include cross-platform `--self-test` suites.
+All examples are anonymized. The handbook and `SKILL.md` are written in Chinese; helper scripts in `scripts/` include cross-platform `--self-test` suites (no Aspen or `pywin32` needed to run the tests).
 
 ---
 
-## 中文内容导航：按你遇到的问题找答案
+## 中文内容导航：按软件开发场景找答案
 
-仓库按使用 Aspen 时最常见的 **3 类问题场景** 组织：
-
-### 1. 模型不收敛、报错、相稳定性告警与闭合校验
+### 1. 运行状态判读、假绿勾与自动化运行边界
 📄 **[references/01-aspen-convergence-and-phase-stability.md](references/01-aspen-convergence-and-phase-stability.md)**
 
-- **输入错误排查**：压力参数 `117` vs `1.17` 数量级笔误造成泵扬程 1482 m 连锁异常；降压位置误用 `Pump` 块导致负扬程/负功率（应改用 `Valve` 块 `P-OUT`）；`.bkp` 文本改块类型的三处同步。
-- **状态码与报错判读**：`RSTAT`/`CVSTAT`/`CSSTAT`/`PPSTAT`/`UOSSTAT`/`PER_ERROR`/`ITSTAT` 真实含义对照表（含实测未收敛模型出现 `CVSTAT=2`，统一按非 0 判失败）；`BLKSTAT` 0/1/2 与 `BLKMSG`；Run-Status 没有 `ERRTXT` 节点、ControlPanel 附加态报错怎么办。
-- **两大假绿勾**：没 Run 过的模型和 `Run2()` 明确返回 `False` 的失败候选都会出现“77 个模块全 None，统计 status==1 得到 0 个报错”；另一面，Aspen Plus 41.x 上**成功**的 `Run2()` 返回的是 `None` 而不是 `True`，写成 `if not doc.Run2()` 会把成功误判失败。正确的三步拦截判定法。撕裂流误差 `1e-14` 和 `ERR > ERR_TOL` 的误读纠正。
-- **相稳定性提示 `Phase Stability Check`（`BLKSTAT=2`）**：四步核查法判断影响大小；塔顶去下游分相器正常分离时为什么不必硬消提示。
-- **塔不收敛实测修复**：干涸塔 `T-EST`+`DP-COL`+`D:F`+`NEWTON` 修复；硬开三相几十组实测失败对照表，改两相 `V-L`+塔外 `Decanter` 收敛；清理 `L2-COMPS`/`L2-STAGES` 残留段；断开外循环诊断法；`Reinit()` 与温启动使用的准确边界；物料/能量守恒核算的正确口径（摩尔数可变、质量必须守恒、单级压缩机效率差不是漏热、**内置级间冷却的 `MCompr` 须把内冷 `QNET` 排热算入能量账**）。
+- **自动化安全边界**：不为凑绿勾后台偷改工艺参数；`Input` 写入前回读校验；`Reinit()` 清空结果后重跑失败不覆盖已验证可用快照。
+- **状态码判据表**：`CVSTAT`（非 0 含 `2`）、`BLKSTAT`（`0/1/2`）、`CSSTAT`/`PPSTAT=2` 常态、`UOSSTAT`/`PER_ERROR`/`ITSTAT` 为什么不参与硬判；Run-Status 下无 `ERRTXT` 节点、`ControlPanel` attach 报错；相稳定性提示归入软告警由人判断。
+- **假绿勾与 `Run2()` 两面坑**：全 `None` 状态被 `==1` 统计成 0 报错；41.0 上成功 `Run2()` 返回 `None`；可直接抄的四步 `severity` 判级 Python 函数（`ok`/`warning`/`error`/`empty`）；撕裂流误差两个判读误区。
+- **离线文件判级**：`FLAVOR "NO"` 未运行硬闸、`OLDSTAT` 完整非空组与 `RPTSTAT` 诱饵原则、在线与离线同判级规则。
 
-### 2. 建模输入、反应化学计量与泵/换热器设计衔接
+### 2. 参数写入接口、物性节点开启与组分/流股读取
 📄 **[references/02-model-inputs-and-equipment-selection.md](references/02-model-inputs-and-equipment-selection.md)**
 
-- **组分与热力学**：自创组分缩写 ID 对照、CAS 解析全锚点防子串误匹配、`\Data\Components` 分组文件夹陷阱；非理想体系二元交互参数缺失时 Aspen 只给默认近似警告却照样收敛的隐蔽风险。
-- **反应器与动力学**：加成不产水、脱氢摩尔膨胀 4 倍、酯加氢耗 `2H₂` 副产乙醇、RStoic 转化率分母；RPlug/RCSTR 活化能单位（`kJ/mol` vs `kJ/kmol`）、Arrhenius 温标（必须 K 不能 ℃）、速率基准（体积基 vs 催化剂质量基）三大坑。
-- **压力与规格框**：出口压力 `PRES` 与压降 `DP` 填反导致负绝压；换热器热负荷/温度过约束与温度交叉。
-- **泵选型四大物理陷阱**（重点）：
-  1. **Aspen 流股压力默认不含重力位差**：塔底液柱静压不会自动加进泵入口流股压力，导致 `(p_流股 - p_v)/(ρg)` 算出接近 0 的假 NPSHa——必须补入液柱高度差和吸入管阻力（或确认已建位差管段模块，避免重复加）；蒸气压必须是入口温度下实时算的 `PBUB`，别拿旧温度缓存值。
-  2. 两相进口（`vap_frac > 1e-4`）混合密度不能套离心泵公式；`None` 时按液相估需注明。
-  3. `HEAD_CAL` 不含外管路 ΔZ 和 Σhf；`VFLOW` 是 `l/min`（×0.06 得 m³/h）；`CEFF` 是常数效率小数；型号须查厂家样本 H-Q 曲线。ENG 单位 `ft-lbf/lb`、`lbmol/cuft` 换算。
-  4. 泵块 `IN_PRES` 是压升不是进口压，`RHO_LIQ` 是摩尔密度（`mol/cc` 要乘 1000），泵内密度与流股 `m/V` 差异说明。
-- **换热器选型陷阱**（重点）：**简捷 `HeatX` 面积是用你输入的 `U` 反算的循环结果**（实测 4 台 `U` 全为 850 W/(m²·K) 且 `F=1.0` 的对照表）；手算设计 `K`（膜系数+污垢热阻）流程；多管程 `F_t`（≥0.75）导致手算面积比 Aspen 大的正常原因；`HeatX` 与 `Heater`（工艺侧 vs 公用工程侧、`Q/Δh` 算蒸汽量）区分与压降校核。
-- **物性集导出实操**：为什么 `cp`/导热/粘度在默认数据树里全部 `None`（实测 121 流股命中 0）且不会报错提示；Property Set → Report Options → 重跑的完整三步（结果摘要表加列无效！）；**泵/管/换热通用五项物性代号与默认单位精确表（`PBUB`/`MUMX`/`CPMX`/`KMX`/`PL`，含属性号）**；**限定符相态必须显式配 `汽相`+`液相` 两列**（只勾一相另一相读空，含 V15 手动选两列操作细节）；`PBUB` V11 无 `TOTAL` 层的路径回退；`CPMX` 摩尔比热折质量比热单位链；粘度 `cP`/`poise` 换算与定性平均温度取物性。
+- **COM 写参数**：连字符 vs 下划线命名、`PRES`/`DP`/`P-OUT` 区分、按节点 `UnitString` 换算写入值并回读 echo；参数冲突时 `Run2()` 返回 `False` 不抛异常；`.bkp` 改块类型三处同步（一般优先 COM）。
+- **读组分与 CAS**：`\Data\Components` 是分类文件夹陷阱；从流股 `X` 子节点或 `ID_NCC` 取真实组分 ID；缩写组分 ID 展示映射；CAS 全锚点 `DSET CASN CASN` 与 `ID_NCC` 顺序对齐。
+- **物性集（`STRM_UPP`）完整读取约定**：为什么默认全是 `None` 且不报错；`PBUB`/`MUMX`/`CPMX`/`KMX` 代号、默认单位与属性号对照表；**显式 `汽相`+`液相` 两列限定符**（含手动配两列操作细节）；「结果汇总表加列」不写数据树；`PBUB` 的 `TOTAL`/`LIQUID` 版本路径回退；比热摩尔基折质量基、粘度 `cP`、热导 `kcal-m/hr-sqm-K`→`W/(m·K)`（`×1.163`）单位链；离线 `STRM_UPP` 位置向量说明。
+- **流股类型与模块字段**：`AttributeValue(6)` 区分 `MATERIAL`/`HEAT`/`WORK` 及能流股在软件各层的处理规则；`IN_PRES`（压升非进口压）、`VFLOW`（`l/min`）、`CEFF`（无量纲小数）、`RHO_LIQ`（摩尔密度）、`B_TEMP` 容器值 `1` 等命名陷阱。
 
-### 3. 提取 Aspen 结果、单位换算与 COM/.bkp 自动化
+### 3. COM 数据树、单位换算、并发与 `.bkp` 离线结果解析
 📄 **[references/03-result-extraction-and-com-automation.md](references/03-result-extraction-and-com-automation.md)**
 
-- **连接**：`.bkp` 用 `InitFromArchive2`（`.apwz` 报错 2041）vs `.apw/.apwz` 用 `Open`/`GetObject`；附着已开窗口用 `GetObject(path)` 或 ROT 枚举（`GetActiveObject` 报 `MK_E_UNAVAILABLE`）；权限/沙箱 ROT 隔离；`doc.FullName` 是 exe 路径；区分 `DispatchEx` 自有实例与附着实例（后者绝不 `Quit`）。
-- **COM 遍历与性能**：**数据树入口是 `doc.Tree.FindNode(...)`，`Apwn.Document` 上没有 `FindNode`**（直接调抛 `AttributeError`）；`doc.Visible=False` 打开前赋值报 COM 2002；叶子节点读 `.Elements` 抛 COM 2010；单次 `FindNode` ~6 ms，含组成全读 ~40 s（巡检与全量导出分开、做缓存）；`UnitString` 方法/属性兼容；`AttributeValue(6)` 传整数与流股 `HasAttribute(6)`；吸收塔也返回 `RadFrac`；`.Name` 遍历时单个元素 `AttributeError` 防御。
-- **字段真假**：`TEMP_OUT` 等开关位 vs `RES_*`；容器节点 `.Value=1` 且 `PL` 假带 `bar` 单位（`Elements.Count>0` 过滤代码）；`HMX_FLOW\MIXED` 焓流率直接求和；`B_TEMP` 在 RPlug 上是 `1`；`COND_DUTY` 负 / `REB_DUTY` 正；`IN_STRMID` 与 `FEED_STAGE` 键值颠倒；通用拓扑 `SOURCE`/`DESTINATION` 与 HeatX 四端口；排除 `HEAT`/`WORK` 热流股。
-- **单位换算**：IT 卡 `4.1868` vs `4.184`（全厂偏低 0.067% 的根源）与常用功率单位换算表；`HX_UAVD` 单位 `cal/sec-sqcm-K` 乘 `41868` 的推导（`cm²` 不是 `m²`）、`sqm` vs `m2`；`cum` 是立方米而 `cuft` 是立方英尺；`ton/hr` 是美制短吨 907.18 kg；`K` 与 `C` 温标/温差区分。
-- **无界面自动化**：`Run2()` 返回值两面坑（成功可能返回 `None`、只有明确 `False` 才是失败）；退出前 `SuppressDialogs=True` + `Saved=True`（只读属性要包 try）防隐藏保存弹窗挂死 `Quit()`；批量测试子进程隔离 + 300 s 硬超时 + 只杀本次新增无窗口标题 `AspenPlus` 进程；`.bkp` 用 `latin-1` 编码、保留 `<20>`/`<22>` 单位码、`T-EST` 段语法；**多线程 COM 的 STA 单 worker 线程与命名互斥锁线程所有权**；**GUI 自动化配物性集防中文输入法拦截、模态框轰炸与勿强杀交互中脚本卡死 Aspen**；正式交付三种格式关进程冷启动 `Reinit`+`Run2` 复现。
-- **离线解析已运行 `.bkp` 结果段（不开 Aspen）**：
-  - 入口硬闸区分 `.apw` 二进制工程文件、`FLAVOR "NO"` 未运行输入备份与已运行结果备份；
-  - **结果数值 `<U>` 是量纲 `D` 内部的 1-based 单位变体序号**（`<3>` 可同时是 K/atm/kg·h⁻¹），结合 `UNITSET` 缺省回退与 COM 根下 `Unit Table` 节点 `(D, U)` 查官方单位字符串，`*` 溢出留空，标况体积 `MMscmh` 不猜基准；
-  - `LSET`/`IDSET` 递归语法（嵌套括号、`&` 模板叉积重复、`#N` 计数模板）与按流股/设备位号聚合子记录；
-  - 核心属性键速查（`RES_STR`/`STR_MAIN` 焓/`STRM_XY`/`RAD_PRO2` 塔板剖面/`MCMP_RES` 的 `WNET`/`QNET`/泵 `IN_PRES` 压升），`HTX_STRM` 补换热器冷热侧 `side` 让冷侧焓平衡不再假 `no_data`；
-  - 运行状态码防 `RPTSTAT` 同名诱饵与 `STATUS` 星号组覆盖；快照容器类型（如 `utilities` dict）一致性与全链路 `check_db` 入库验收；`RUN-STATUS VERS` 含本机用户名和主机名的脱敏。
+- **连接与树遍历**：`.bkp` `InitFromArchive2` vs `.apw/.apwz` `Open`；`GetObject`/ROT 附着与权限隔离；**`doc.Tree.FindNode` 而非 `doc.FindNode`**；`doc.Visible` 打开前设报 2002；叶子 `.Elements` 抛 2010、单次 `FindNode` ~6 ms 性能与缓存策略。
+- **真假字段与容器值**：`TEMP_OUT` 开关位 vs `RES_*`；容器 `.Value=1` 与 `PL` 假带 `bar` 单位（附 `read_scalar` 代码）；`HMX`/`HMX_MASS`/`HMX_FLOW` 叶子层级；`IN_STRMID`/`FEED_STAGE` 键值颠倒；`SOURCE`/`DESTINATION` 与 HeatX 四端口。
+- **单位换算**：IT 卡 `4.1868` 与功率换算表；`cal/sec-sqcm-K` 乘 `41868`；`ton/hr` 美制短吨、`cum` vs `cuft`；输入 `U` 设定字段与输出面积字段的语义区分。
+- **COM 并发、无界面退出与 GUI 辅助自动化**：STA 单 worker 线程与命名互斥锁线程所有权；纯读与写库接口隔离；隐藏保存弹窗挂死 `Quit()`；子进程隔离 + 300 s 超时 + 精确 PID 清理（应对 RPC 崩溃 `-2147023170`）；`.bkp` `latin-1` 编码与参数格式语法；桌面自动化剪贴板绕输入法、模态框检测与**切勿强杀交互中脚本导致 Aspen 永久卡死**。
+- **离线解析已运行 `.bkp` 结果段（重点新章）**：
+  - 入口硬闸（`.apw` OLE2、`FLAVOR "NO"` 输入备份、错误消息去绝对路径）；
+  - **`<U>` 是量纲 `D` 内部的单位变体序号**（非全局单位码），结合 `UNITSET` 缺省与 COM `Unit Table` 节点 `(D, U)` 官方单位表离线换算；标签别名、`MMscmh` 不猜系数、`*` 溢出留 `None`；
+  - 按流股/设备位号聚合子记录（防 726 伪流股）；`LSET`/`IDSET` 递归展开（嵌套括号、`&` 模板重复、`#N` 计数模板、引号空格保护分词与严格长度对齐）；
+  - 属性键速查表（`STR_MAIN` 焓、`STRM_XY` 分片、`RAD_PRO2` 塔剖面、`MCMP_RES` 的 `WNET`/`QNET`、泵 `IN_PRES`、`BLKIN`/`BLKOUT` 杂质过滤）；`HTX_STRM` 补冷热侧 `side`；离线状态码提取（`OLDSTAT` 非空整组、`RPTSTAT` 诱饵）；
+  - 端到端持久化容器类型契约验证（防源头 dict 下游按 list 校验）、`RUN-STATUS VERS` 用户名/主机名与 `source_json.origin` 双重脱敏，以及 MCP/stdio 暴露给 AI 的纯净度、测试交互与副作用审批要点。
 
 ---
 
 ## 辅助脚本（`scripts/`）
 
-两个脚本都只在真正连接 Aspen 时才加载 `pywin32`，纯函数核心支持在任意平台（含 Linux CI）直接运行 `--self-test`。
+两个脚本只在真正连接 Aspen 时才惰性加载 `pywin32`，纯函数核心支持在任意平台（含 Linux CI）直接运行 `--self-test`。
 
 ### 1. Aspen 收敛状态只读体检：`scripts/aspen_check.py`
 
-快速判断一个模型到底是正常、仅有软告警、有硬错误，还是**根本没跑出结果（empty）**：
+快速判断一个模型是正常（`ok`）、仅有软告警（`warning`）、有硬错误（`error`），还是**根本没跑出结果（`empty`）**：
 
 ```powershell
 # 离线逻辑自测（跨平台）
@@ -82,27 +74,23 @@ python scripts/aspen_check.py --attach "D:\models\plant.apw"
 
 退出码：`0` = `ok` 或 `warning`（可用）；`2` = `error` 或 `empty`（不可用）；`1` = 脚本异常。
 
-### 2. Aspen 物料闭合与泵/换热器健康审计：`scripts/aspen_flowsheet_audit.py`
+### 2. 运行与数据读取完整性检查：`scripts/aspen_flowsheet_audit.py`
 
-直接从 Aspen 模型（或保存的 JSON 快照）检查：
-- 全局边界进料 vs 出料质量闭合，以及各模块（自动排除 `HEAT`/`WORK` 流股、要求进出口连接齐全）的物料平衡；
-- 泵：反向负压升/负功率提醒、两相进口提醒、汽化率缺失提醒、饱和蒸气压 `PBUB` 是否已导出、NPSHa 估算（支持传入 `--static-head-m` 液柱静压高度与 `--suction-loss-m` 吸入管阻力，专门解决 Aspen 流股压力不含位差导致 NPSHa 算成 0 的问题）；
-- 换热器：简捷面积是否为 `Q/(U·LMTD·F)` 循环结果、`F_t < 0.75` 过低提醒、冷热端温度交叉提醒；附带流股物性时检查 `cp`/导热/粘度是否齐全。
+面向写数据管线的开发者（**不做选型或工艺设计计算**），在收敛判级基础上检查快照能否安全交给下游：
+- **字段完整性与类型**：`MATERIAL` 流股核心标量（温度/压力/质量流量）是否缺失或为 `None`（不补 0）；数值字段混入字符串、`True`/`False` 布尔值或非有限数时报警（`HEAT`/`WORK` 能流股不参与物料标量判缺）；压力 `<= 0`、汽化率超出 `[0,1]` 时提示检查单位或字段读错；`BLKSTAT` 不是 0/1/2 整数时提示容器误读。空模型只报总状态不刷屏。
+- **拓扑引用完整性**：连接引用了快照里不存在的流股（如 `.bkp` 解析混入端口号/UUID 杂质导致的悬空流股边）报 error；连接指向未知模块名报 warning；非法 `direction`、重复 `(block, stream, direction)` 边提示；`HeatX` 连接没有 `hot`/`cold` 侧标签时提醒从 `COLDIN/HOTIN` 或 `HTX_STRM` 补齐。
 
 ```powershell
 python scripts/aspen_flowsheet_audit.py --self-test
 
-# 直接连 Aspen 模型审计（可加 --run 先 Reinit 并 Run2）
-python scripts/aspen_flowsheet_audit.py --file "D:\models\plant.bkp" --run --dump extracted_data.json --out audit_report.json
+# 直接连 Aspen 模型提取并检查（可加 --run 先 Reinit 并 Run2，只作用于自有实例）
+python scripts/aspen_flowsheet_audit.py --file "D:\models\plant.bkp" --run --dump extracted_data.json --out integrity_report.json
 
-# 已知泵前液柱静压 8 m、吸入管阻力 1.5 m 液柱时补算 NPSHa（仅对流股压力未含位差的情况）
-python scripts/aspen_flowsheet_audit.py --file "D:\models\plant.bkp" --static-head-m 8.0 --suction-loss-m 1.5
-
-# 离线读上次 dump 出的数据重算
+# 离线读上次 dump 出的快照 JSON 复查
 python scripts/aspen_flowsheet_audit.py --json extracted_data.json
 ```
 
-离线 JSON 数据格式就是脚本 `--dump` 保存的格式（`codes`、`blocks`、`streams`、`connections`，字段带明确工程单位后缀，见脚本源码 docstring）。
+离线 JSON 格式即脚本 `--dump` 保存的快照结构（`codes`、`run2_return`、`blocks`、`streams`、`connections`；流股标量键为 `temp_c`/`pres_bar`/`mass_flow_kgh`/`mole_flow_kmolh`/`vap_frac`/`volume_flow_m3h`/`stream_type` 等带明确单位后缀的键，详见脚本 docstring）。退出码：`0` = 无 error 级问题；`2` = 存在 error 级问题（如模型未跑出结果或悬空流股引用）；`1` = 脚本异常。
 
 ## 作为 Agent Skill 使用
 
