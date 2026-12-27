@@ -1,6 +1,6 @@
 ---
 name: aspen-pitfalls
-description: 面向用代码/AI 开发 Aspen Plus 软件与自动化工具的工程避坑手册（COM 数据树与字段、物性节点 STRM_UPP 开启、单位换算、无界面批处理与进程隔离、多线程 STA、离线解析 .bkp 结果段与 LSET/IDSET/UNITSET；不含设备选型计算与工艺调参配方）。当开发者遇到 Aspen COM 节点返回空或容器标志 1（TEMP_OUT/PL/HMX）、PBUB 路径版本差异或物性节点全 None、MUMX/CPMX/KMX 单位换算、CVSTAT/BLKSTAT 全 None 假绿勾、Run2 返回 None 被误判失败、InitFromArchive2 打不开 apwz、GetActiveObject 附着失败、Quit 弹保存框挂死、跨线程 COM STA 报错、多入口并发读 Aspen 互斥、离线解析 .bkp 结果段 <U> 单位标签含义或 LSET 展开错位、HTX_STRM 冷热侧缺失、BLKIN/BLKOUT 混入端口号/UUID 产生幽灵流股、GUI 自动化弹模态框或卡死等问题时使用。
+description: 面向用代码/AI 开发 Aspen Plus 软件与自动化工具的工程避坑手册（COM 数据树与字段、物性节点 STRM_UPP 开启、单位换算、无界面批处理与进程隔离、多线程 STA、离线解析 .bkp 结果段与 LSET/IDSET/UNITSET；不含设备选型计算与工艺调参配方）。当开发者遇到 Aspen COM 节点返回空或容器标志 1（TEMP_OUT/PL/HMX）、PBUB 路径版本差异或物性节点全 None、MUMX/CPMX/KMX 单位换算、CVSTAT/BLKSTAT 全 None 假绿勾、Run2 返回 None 被误判失败、InitFromArchive2 打不开 apwz、GetActiveObject 附着失败、Quit 弹保存框挂死、跨线程 COM STA 报错、多入口并发读 Aspen 互斥、离线解析 .bkp 结果段 <U> 单位标签含义或 LSET 展开错位、HTX_STRM 冷热侧缺失、BLKIN/BLKOUT 混入端口号/UUID 产生幽灵流股、GUI 自动化弹模态框或卡死、ROT 漏掉 .apt moniker 误报没开模型、UTILITY_TYPE 截断成 REFRIGERATIO、UTL_DUTY 假值 1、源公用工程压力缺失或镜像温度匹配串档、泡点附近 VFRAC 微小残差导致体积流量放大、按需补读物性写入全 NULL 缓存空行等问题时使用。
 ---
 
 # Aspen Plus 软件自动化与结果读取避坑清单
@@ -75,6 +75,13 @@ description: 面向用代码/AI 开发 Aspen Plus 软件与自动化工具的工
    - **换热器 `side` 读 `HTX_STRM`**（`162` HOTIN / `163` HOTOUT / `167` COLDIN / `168` COLDOUT），否则 `side=None` 会让分侧读取失效且快照自洽重算掩盖问题；`HTX_STRM` 常排在 `BLKIN` 后，要读完后统一回填 `side`。
    - **状态码按属性键**：`RPTSTAT` 有同名诱饵标签；`STATUS` 组含 `*` 占位须整组（125~130 六键）非空才采纳（完整组在 `OLDSTAT`）；`ITSTAT` 键 `115` 在 `IT` 记录（前有带空格引号字符串）；`PER_ERROR` 不参与判级。
    - **端到端契约与脱敏**：`utilities` 这类按名索引的数据在源头是 dict 就别在规范化层按 list 校验（读取几十秒最后写库才报类型错），验收走「读取→规范化→写临时库→重读重算状态判级」全链路。`.bkp` 的 `VERS` 记录含 Windows 用户名与主机名，外发/入库强制 `user` 脱敏并同时清 `source_json.origin` 与 `model_path` 个人目录。
+
+7. **公用工程节点与按需补读物性的交互契约（详见 `references/03` §1.5、§4.5、§8）**：
+   - **ROT 枚举后缀带 `.apt`**：未另存的模板新建模型 moniker 是 `BlankSimulation.apt`，只过滤 `.apw/.bkp` 会误报「没有打开模型」；但 `.apt` 路径是模板路径，**补读历史工况仍须同模型路径 + 同 `RUNID` 双门禁**，未另存/空白模板不得回填旧快照。
+   - **公用工程源表节点（`\Data\Utilities`）**：`UTILITY_TYPE` 落点有 `Output`/`Input` 三个候选路径，且 `REFRIGERATION` 被截成 `REFRIGERATIO`、空气归 `GENERAL`；`Output\UTL_DUTY` 是读回 `1 cal/sec` 的标志位假值禁用；焓在 `Output\UTL_ENTH_IN/OUT`（实测 `cal/gm` ×4.1868 得 kJ/kg），物性不在 `STRM_UPP`。
+   - **源表压力与镜像温度匹配**：内置源表 `U-1~U-22` 源定义大多无压力数值（仅 `U-2`/`U-3`/`U-12` 在 `DESCRIPTION` 标了 `127 psia`/`572 psia`/`1.0 atm`），未运行时压力输出 `None` 绝不补 0；源表含 `U-1`(125→124) 与 `U-14`(124→125) 这类镜像温差对，按温度匹配必须同时校验**归一化类型码 + 温变方向 + 容差**，不凭位号名硬匹配。
+   - **泡点 `VFRAC` 残差与体积流量**：泡点液体 `PBUB≈p_in` 时 `VFRAC` 可能残留微小非零值（实测 0.000982），此时流股 `vol_flow` 是两相总体积（645.79 m³/h）而泵块 `VFLOW` 是液体体积（281.41 m³/h），相差 2.3 倍——两个字段分开命名、偏差 >1% 告警，提示写清 `vap_frac` 原值。
+   - **按需补物性缓存契约**：工作线程先 `CoInitialize`；只有 Aspen 实测值写缓存（反推 `cp` 在返回层算并标 derived）；**三物性全 NULL 的缓存行拒写库**；模型只输出部分物性时区分「单位认不出」与「未输出」并防每次开面板重复空读；旧快照缺物性是因为读取当时未开物性输出，应引导重读新快照而非只改当前 Aspen 设置。
 
 ## 数据契约、MCP/stdio 暴露给 AI 的通用坑（详见 `references/03` §7）
 
