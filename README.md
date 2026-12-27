@@ -12,6 +12,7 @@
 - **Writing model inputs & reading component / stream-property nodes**: hyphen vs underscore parameter naming between `.bkp` and COM `Input`, `PRES` vs `DP` vs `P-OUT`, writing values in node `UnitString` with Input echo readback; reading real component IDs from stream `Output\X` or `ID_NCC` instead of `\Data\Components` folders and exact `DSET CASN CASN` anchors; enabling Property Sets (`STRM_UPP`) with `PBUB`/`MUMX`/`CPMX`/`KMX`, explicit `Vapor` + `Liquid` qualifier columns, V11 `LIQUID` vs newer `TOTAL` paths and molar/mass unit conversion chains; distinguishing `MATERIAL` vs `HEAT`/`WORK` streams and misleading field names (`IN_PRES`, `CEFF`, `RHO_LIQ`).
 - **COM data tree, units, concurrency & offline `.bkp` result-section parsing**: `doc.Tree.FindNode` vs missing `doc.FindNode`, container `.Value == 1` traps, IT calorie (`4.1868 J`) and `cal/sec-sqcm-K` (`×41868`) unit traps, `GetObject` / ROT attach rules, `Quit()` hidden save dialogs, per-candidate subprocess isolation for RPC crashes, single STA worker thread + named mutex thread ownership, GUI automation input/modal traps; and field-verified **offline parsing of run `.bkp` result segments** (`LSET`/`IDSET` recursive `&` and `#N` grammar, `(D, U)` unit-variant lookup via COM `Unit Table` with `UNITSET` fallback, `STR_MAIN`/`RES_STR`/`STRM_XY`/`RAD_PRO2` property IDs, `HTX_STRM` hot/cold `side`, `MCMP_RES` `WNET`/`QNET`, run-status key groups, end-to-end persistence type contracts and personal-info sanitization).
 - **Newly verified integration pitfalls (2026-12-27, Aspen Plus V15)**: ROT enumeration missing `.apt` monikers for unsaved template models (and why `.apt` paths fail source-model gates); `\Data\Utilities` reading traps (`UTILITY_TYPE` truncated to `REFRIGERATIO`, air reported as `GENERAL`, dummy `UTL_DUTY = 1 cal/sec`, missing source pressures except 3 items in `DESCRIPTION` with `psia`/`atm` units, and mirror-pair `125↔124 ℃` utility matching requiring type + temperature-change sign + tolerance); near-bubble non-zero `VFRAC` residuals inflating stream two-phase volume flow vs pump liquid `VFLOW`; and safe on-demand stream-property caching contracts (same model + same `RUNID` double gate, no all-`NULL` cache rows, no derived `cp` persisted as measured).
+- **New field-map reference (`references/04-data-tree-layer-field-map.md`)**: layer-by-layer map of Aspen data-tree paths (`\Data\Streams`, `\Data\Blocks`, `\Data\Utilities`, `\Data\Components`, `\Data\Results Summary`, `Unit Table`) showing base directory, direct scalar leaves vs container/array nodes, descend whitelist order, and unit conversion chains; field tokens cross-checked against production reader constants.
 
 All examples are anonymized. The handbook and `SKILL.md` are written in Chinese; helper scripts in `scripts/` include cross-platform `--self-test` suites (no Aspen or `pywin32` needed to run the tests).
 
@@ -52,6 +53,14 @@ All examples are anonymized. The handbook and `SKILL.md` are written in Chinese;
   - `.apt` moniker 后缀漏枚举误报「没开模型」，以及 `.apt` 模板路径为何匹配不上已存工况（`references/03` §1.5）；
   - 公用工程源表 `UTILITY_TYPE` 截断 `REFRIGERATIO`、空气归 `GENERAL`、`UTL_DUTY` 假值 `1`、源表压力仅 3 项在 `DESCRIPTION` 标出（`psia`/`atm` 单位）且其余缺省不补 0、镜像温度对须校验类型码+温变方向（`references/03` §4.5）；
   - 泡点附近 `VFRAC` 非零残差导致流股两相体积流量比泵 `VFLOW` 大 2.3 倍的字段口径区分；按需补读流股物性的同模型+同 `RUNID` 双门禁、拒写全 `NULL` 缓存行、派生 `cp` 不入实测缓存与旧快照读数不自动刷新原则（`references/03` §8）。
+
+### 4. 数据树分层字段速查表（哪一层读到什么数据）
+📄 **[references/04-data-tree-layer-field-map.md](references/04-data-tree-layer-field-map.md)**
+
+- **五大根目录与工具节点总览**：`\Data\Streams`、`\Data\Blocks`、`\Data\Utilities`、`\Data\Components`、`\Data\Results Summary` 及根级 `Unit Table` 各放什么、读取粒度与不可整树深挖的原因；
+- **流股层字段全表**：`Output` 下 6 个 `RES_*` 直接标量与 `SOURCE`/`DESTINATION`、三个焓字段 `MIXED` 下钻、`X/Y/MASSFLOW3` 组分目录、`STRM_UPP` 下 `PBUB`/`MUMX`/`CPMX`/`KMX` 候选路径与层深（相态在 `MIXED` 后）、下钻白名单与空分支回退规则、`MW` 分子量回退路径；
+- **设备层与分类型字段**：通用热负荷/功率/面积候选字段、连接关系四级来源与 `Name`/`Value` 颠倒对照、HeatX 专有 `HX_*`、泵块 `IN_PRES`（压升）/`RHO_LIQ`（摩尔密度）与进口流股拼接口径、塔逐板五字段数组按子键对齐读法；
+- **公用工程、运行状态与组分 CAS 层**：`Utilities` 的 `Output` 六项与 `UTILITY_TYPE` 三候选、Run-Status 状态码与脱敏字段、撕裂流四平行数组、`\Data\Components` 6 个候选父路径；文末附可直接复用并验证过的最小下钻读取代码骨架。字段名已脚本核对源码常量无遗漏。
 
 ---
 

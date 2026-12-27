@@ -1,12 +1,24 @@
 ---
 name: aspen-pitfalls
-description: 面向用代码/AI 开发 Aspen Plus 软件与自动化工具的工程避坑手册（COM 数据树与字段、物性节点 STRM_UPP 开启、单位换算、无界面批处理与进程隔离、多线程 STA、离线解析 .bkp 结果段与 LSET/IDSET/UNITSET；不含设备选型计算与工艺调参配方）。当开发者遇到 Aspen COM 节点返回空或容器标志 1（TEMP_OUT/PL/HMX）、PBUB 路径版本差异或物性节点全 None、MUMX/CPMX/KMX 单位换算、CVSTAT/BLKSTAT 全 None 假绿勾、Run2 返回 None 被误判失败、InitFromArchive2 打不开 apwz、GetActiveObject 附着失败、Quit 弹保存框挂死、跨线程 COM STA 报错、多入口并发读 Aspen 互斥、离线解析 .bkp 结果段 <U> 单位标签含义或 LSET 展开错位、HTX_STRM 冷热侧缺失、BLKIN/BLKOUT 混入端口号/UUID 产生幽灵流股、GUI 自动化弹模态框或卡死、ROT 漏掉 .apt moniker 误报没开模型、UTILITY_TYPE 截断成 REFRIGERATIO、UTL_DUTY 假值 1、源公用工程压力缺失或镜像温度匹配串档、泡点附近 VFRAC 微小残差导致体积流量放大、按需补读物性写入全 NULL 缓存空行等问题时使用。
+description: 面向用代码/AI 开发 Aspen Plus 软件与自动化工具的工程避坑手册（COM 数据树与字段、物性节点 STRM_UPP 开启、单位换算、无界面批处理与进程隔离、多线程 STA、离线解析 .bkp 结果段与 LSET/IDSET/UNITSET；不含设备选型计算与工艺调参配方）。当开发者遇到 Aspen COM 节点返回空或容器标志 1（TEMP_OUT/PL/HMX）、PBUB 路径版本差异或物性节点全 None、MUMX/CPMX/KMX 单位换算、CVSTAT/BLKSTAT 全 None 假绿勾、Run2 返回 None 被误判失败、InitFromArchive2 打不开 apwz、GetActiveObject 附着失败、Quit 弹保存框挂死、跨线程 COM STA 报错、多入口并发读 Aspen 互斥、离线解析 .bkp 结果段 <U> 单位标签含义或 LSET 展开错位、HTX_STRM 冷热侧缺失、BLKIN/BLKOUT 混入端口号/UUID 产生幽灵流股、GUI 自动化弹模态框或卡死、ROT 漏掉 .apt moniker 误报没开模型、UTILITY_TYPE 截断成 REFRIGERATIO、UTL_DUTY 假值 1、源公用工程压力缺失或镜像温度匹配串档、泡点附近 VFRAC 微小残差导致体积流量放大、按需补读物性写入全 NULL 缓存空行、查询 Aspen 数据树某一层路径能读到什么字段（RES_TEMP/HMX_MASS/STRM_UPP/IN_PRES 层级速查）等问题时使用。
 ---
 
 # Aspen Plus 软件自动化与结果读取避坑清单
 
 本 Skill 面向**用代码（含 AI 辅助编程）开发 Aspen Plus 相关软件、读取器、批处理脚本或 MCP/接口工具**的开发者：目标是不让你在「怎么驱动 Aspen、怎么读数据、怎么离线解析、怎么写接口」上重复踩坑。
-**本仓库不教化工工艺调参配方（怎么调回流比/初值收敛塔），也不教泵/换热器选型计算。** 详细技术细节与代码片段见 `references/` 三篇手册，可跨平台离线自测的工具脚本在 `scripts/`。
+**本仓库不教化工工艺调参配方（怎么调回流比/初值收敛塔），也不教泵/换热器选型计算。** 详细技术细节与代码片段见 `references/` 四篇手册（`01` 运行判级、`02` 写输入与物性集/组分、`03` COM/单位/并发/离线 `.bkp` 解析、`04` 数据树分层字段速查表），可跨平台离线自测的工具脚本在 `scripts/`。
+
+## 数据树分层速查：去哪一层读什么（完整字段表见 `references/04-data-tree-layer-field-map.md`）
+
+> 顶层 `\Data\Streams` / `\Data\Blocks` 只枚举一层位号再按确定路径定点取叶子，**绝不整棵递归深挖**（跨进程 RPC 爆炸会拖垮进程）。`FindNode` 入口是 `doc.Tree.FindNode`；相对 `STRM_UPP\...` 物性路径全部接在 **`Output`** 后面。
+
+| 树层级（`base`） | 直接标量叶子（读 `.Value` + `UnitString` 换算） | 目录 / 数组（需向下钻一层或按子键读） | 不在该层、别走错地方的项 |
+| --- | --- | --- | --- |
+| 流股根 `\Data\Streams\<S>` | —（只取属性 `AttributeValue(6)` 得 `MATERIAL`/`HEAT`/`WORK`） | — | 泡点/粘度不在流股根下，在 `Output\STRM_UPP` |
+| 流股结果 `base = ...\Output` | `RES_TEMP`、`RES_PRES`、`RES_MASSFLOW`、`RES_MOLEFLOW`、`RES_VFRAC`、`RES_VOLFLOW`、`SOURCE`（上游块名）、`DESTINATION`（下游块名） | `HMX\MIXED`（摩尔焓）、`HMX_MASS\MIXED`（质量焓）、`HMX_FLOW\MIXED`（能量流）；组成 `X\<组分>`、`Y\<组分>`、`MASSFLOW3\<组分>`；物性 `STRM_UPP\PBUB` / `MUMX` / `CPMX` / `KMX`（下钻白名单 `total→mixed→liquid→vapor`，空分支要继续换分支试） | `TEMP_OUT` 是开关位；`PL` 目录值恒 1；`MASSFRAC` 下只有假 `MIXED`；`HMX` 直接读是 `1`；`MASSFLOW3` 是组分目录不是总流量 |
+| 设备 `base = \Data\Blocks\<B>` | `Output\QCALC`(`QNET`/`HX_DUTY`)、`BRAKE_POWER`(`ELEC_POWER`)、`HX_AREAC2`(`HX_AREAC`/`HX_AREAP`)、`COND_DUTY`/`REB_DUTY`、`BLKSTAT`/`BLKMSG`；`Input\UTILITY_ID`、`NSTAGE` | `Output\IN_STRMID`（Name=端口 Value=流股，覆盖率低，连接主读流股 `SOURCE`/`DESTINATION`）；`Input\FEED_STAGE`（Name=流股 Value=板号）；塔剖面数组 `Output\{B_TEMP,B_PRES,LIQ_FLOW,VAP_FLOW,DUTY}\<级号>`；泵块 `HEAD_CAL`、`VFLOW`、`IN_PRES`（是压升 ΔP）、`CEFF`、`RHO_LIQ`（摩尔密度） | `IN_STRMID` 多数非塔设备没有；`HX_UA`/`HX_DTLM`/`HX_FMTD`/`HX_UAVD` 仅 HeatX 系有；Heater 温度去 `\Data\Utilities` |
+| 公用工程 `base = \Data\Utilities\<U>` | `Output\UTL_IN_TEMP`/`UTL_OUT_TEMP`/`UTL_B_TEMP`/`UTL_TRATE`、`Output\UTL_ENTH_IN`/`UTL_ENTH_OUT`（`cal/gm`×4.1868→kJ/kg）、`UTILITY_TYPE`（三条候选路径） | 源模板温度 `Input\TIN`/`TOUT` | `UTL_DUTY` 恒为 `1 cal/sec` 假值禁用；无 `STRM_UPP` 物性；源表压力大多未标 |
+| 运行与收敛 `\Data\Results Summary` | `Run-Status\Output` 下 `RSTAT/CVSTAT/CSSTAT/UOSSTAT/PPSTAT/SENSSTAT/ITSTAT/PER_ERROR` 与 `RUNID/ITDATE/USER/VERNO`（`USER/MACHINE` 脱敏） | `Conv-Sum\TEAR-SUMMARY\Output` 下 `STREAMID/<i>`、`VARID/<i>`、`ERR/<i>`、`ERR_TOL/<i>` 按同一子键 `<i>` 对齐 | `Run-Status` 下无 `ERRTXT`（原文在各块 `BLKMSG`）；`CVSTAT` 非 0 含 2 才硬判错误 |
 
 ## 场景一：软件判读模型运行状态，不拿假绿勾也不误杀软告警（详见 `references/01`）
 
