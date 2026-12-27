@@ -117,6 +117,11 @@
 | **3. 换热器分侧** | `\Data\Blocks\<B>\Output\COLDIN` / `COLDOUT` / `HOTIN` / `HOTOUT`（回退 `Input\FCOLD` / `FHOT`） | 标量字符串（流股位号） | 给换热器连接标上 `side = cold / hot` 冷热侧归属；不标 `side` 冷热侧会在下游混用 |
 | **4. 塔进料板号** | `\Data\Blocks\<B>\Input\FEED_STAGE` | 子节点映射：**Name=流股名，Value=板号** | 注意与 `IN_STRMID` 的 Name/Value 含义**正好相反**！把板号 `int(float(Value))` 挂到对应进料流股上 |
 
+**连接子表的「端口噪声过滤」与去重（实测规则）**：
+- **通用端口判据**：当某个节点（如 `FCOLD` 或数组子项）可能是流股名时，不要直接信任字符串内容，而是判 **「值或子节点 Name 是否命中当前模型已知的真实流股名集合」（大小写不敏感匹配）**。这样 `FCOLD` 里的 `'0104'` 会被认成流股，而同名 Input/Output 树里常见的 `CALC_NSHELLS = 'NO'`、`REPORT = 'REPORT'` 这类文本噪声会被自动滤掉。
+- **多来源合并键**：同一连接会被上述 1~4 条来源重复看到，入库/汇总前按 `(设备位号, direction in/out, 流股位号)` 三元组去重合并，并把首次非空的 `side`/`stage` 补上，记录来源标签（`stream` / `strmid` / `hx` / `feed_stage`）。
+- **边界流股判定（无需外部拓扑表）**：在物料流股 `Output` 下，**`SOURCE` 为空字符串的流股是进界/进料边界流股，`DESTINATION` 为空字符串的流股是出界/产品边界流股**（实测覆盖率 `SOURCE`/`DESTINATION` 在约百流股规模模型上分别为 94/98、89/98，少数能流股/特殊流股为空属正常，配合流股类型 `AttributeValue(6)` 过滤）。
+
 ### 3.3 按设备类型的专用 `Output` 字段表
 
 #### （1）换热器 `HeatX` / `MHeatX`（除上表通用项外）
@@ -282,3 +287,33 @@ def read_stream_basics(find, child_names, fetch, stream_id: str) -> dict:
             break
     return out
 ```
+
+---
+
+## 9. 版本差异对照与自适应读取模式（不写死版本号）
+
+### 9.1 实测版本差异对照表（只列已实测核对过的项）
+
+| 字段 / 能力 | 已实测布局或行为 | 实测版本与备注 |
+| --- | --- | --- |
+| 泡点压力 `PBUB` 在 `STRM_UPP` 下的叶层级 | 布局 A：`...\PBUB\MIXED\TOTAL`；布局 B：`...\PBUB\MIXED\LIQUID`（少一层 `TOTAL` 用 `LIQUID` 替代） | 布局 A 在 V12.1 与 V15 实测；布局 B 在 V11 实测。只写死 `TOTAL` 会在 V11 整列读空 |
+| 物性集结果容器位置 | 挂在 `Output\STRM_UPP\<物性条目名>\...` 下；若用户自定义物性集名则挂在 `STRM_UPP\<自定义名>` 子目录下 | V15 实测（粘度最初漏写 `STRM_UPP` 前缀导致模型算出了也读不到） |
+| 混合物粘度 `MUMX`、比热 `CPMX`、导热 `KMX` 层结构 | 典型结构 `物性名\MIXED\{VAPOR\|LIQUID}`（相态在 `MIXED` 后；液相流股只有 `LIQUID` 有值，气相流股只有 `VAPOR` 有值） | V15 全流程实测（2026-11-24）；其它小版本具体子层未逐一实测时交白名单下钻处理 |
+| 公用工程 `UTILITY_TYPE` 节点位置 | `Output\UTILITY_TYPE` → `Input\UTILITY_TYPE` → `Input\UTL_TYPE` 三条候选回退 | 不同版本/输入态落点不一致，实测需候选列表兼容；字段值存在 10 字符截断 `REFRIGERATIO` |
+| 泵块 `VFLOW` 单位、`IN_PRES` 语义 | `VFLOW` 按 `UnitString` 给 `cum/hr` 或 `l/min` 等；`IN_PRES` 实测为压升 ΔP 而非进口压力 | V12.1 / V15 实测（`IN_PRES` 折水头与 `HEAD_CAL` 21 台吻合验证）；单位始终随 `UnitString` 走 |
+| ROT 中打开模型的 moniker 后缀 | 常规 `.apw`/`.bkp`/`.apwz`/`.bkpz`，新建未另存模板为 `.apt` | V15 实测未另存模板注册为 `BlankSimulation.apt`；更早版本 `.apt` 注册行为未专门实测，但枚举白名单纳入 `.apt` 不会误伤其它后缀 |
+| 压缩机/多级机输出子记录 | 离线 `.bkp` 的 `<U>` 单位变体序号、运行状态码 `OLDSTAT`/`RPTSTAT` 行为 | 见 `references/03` §6 的在线/离线对拍记录（以 `03` §6.2 所述实测环境为准） |
+
+### 9.2 工程模式：能力探测优于版本号硬编码
+
+1. **不要用 `if version == "V11"` 决定读取路径**：
+   - 同一 Aspen 大版本下，不同用户模型的**单位集**（`MET`/`METCBAR`/`ENG`）、**物性集是否挂接**、**物性条目命名**差异，往往比 V11 与 V15 之间的差异更大；
+   - `VERNO` 只读出来写进日志/报告元数据供排障参考，**不拿它做 `if/else` 分支依据**。
+2. **推荐四层自适应读取链（所有字段读取器通用）**：
+   - 第 1 层：**有序候选路径列表**——把该版本/最常见命中的精确路径放最前（如 `PBUB` 先试 `STRM_UPP\PBUB\MIXED\TOTAL`），命中即短路返回，节省 `FindNode` 跨进程调用次数；
+   - 第 2 层：**白名单下钻（`lower_leaf`）**——候选路径给的是父容器时也允许向下按 `total→mixed→liquid→vapor` 白名单自动找叶子（空分支要继续尝试下一分支），自动吸收版本间目录层数差异；
+   - 第 3 层：**关键字扫描兜底（有界预算）**——候选路径全未命中时，仅在已知容器（如 `Output\STRM_UPP`）下扫描直接子项名，用关键字白名单（如比热找 `CP`/`HEATCAP`，导热找 `KMX`/`KTH`/`LAMBDA`）匹配用户自定义物性条目名；扫描节点访问数设上限（如 50~100 个直接子项），绝不无限深挖；
+   - 第 4 层：**诚实降级与原始证据留存**——仍读不到返回 `None`（不拿 0、不拿目录标志 `1`、不猜经验值顶替）；单位字符串不在换算表里时不默认乘 1，保留原始数值与原始单位字符串供自诊断（`unit_gaps` 思路），并在输出里带上实际命中的 `hit_path` 方便定位。
+3. **用探针脚本现场核实陌生版本**：
+   - 遇到未在表中列过的 Aspen 版本或用户特殊模板时，先运行 `python scripts/aspen_node_probe.py --attach --stream <位号> --json probe.json --no-values` 看实际命中的 `relative_to_output` 与层数，确认结构后再把新分支加入候选路径列表，并补进自测假树夹具。
+

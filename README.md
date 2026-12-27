@@ -53,6 +53,7 @@ All examples are anonymized. The handbook and `SKILL.md` are written in Chinese;
   - `.apt` moniker 后缀漏枚举误报「没开模型」，以及 `.apt` 模板路径为何匹配不上已存工况（`references/03` §1.5）；
   - 公用工程源表 `UTILITY_TYPE` 截断 `REFRIGERATIO`、空气归 `GENERAL`、`UTL_DUTY` 假值 `1`、源表压力仅 3 项在 `DESCRIPTION` 标出（`psia`/`atm` 单位）且其余缺省不补 0、镜像温度对须校验类型码+温变方向（`references/03` §4.5）；
   - 泡点附近 `VFRAC` 非零残差导致流股两相体积流量比泵 `VFLOW` 大 2.3 倍的字段口径区分；按需补读流股物性的同模型+同 `RUNID` 双门禁、拒写全 `NULL` 缓存行、派生 `cp` 不入实测缓存与旧快照读数不自动刷新原则（`references/03` §8）。
+- **读数交叉自洽校验清单（`references/03` §9）**：读数后防「读错节点但数字像真的」：泵 `IN_PRES` 压升折水头对 `HEAD_CAL`、流股 `m/V` 密度与 `RHO_LIQ` 摩尔密度量级、三种焓字段互核、换热器 `HMX_FLOW` ΔH 对 `QCALC`（实测误差 0.00%）、压缩机约 5% 效率口径差属正常勿乱改、泵 `VFLOW` 对流股总体积流量偏离定位两相体积。
 
 ### 4. 数据树分层字段速查表（哪一层读到什么数据）
 📄 **[references/04-data-tree-layer-field-map.md](references/04-data-tree-layer-field-map.md)**
@@ -61,12 +62,13 @@ All examples are anonymized. The handbook and `SKILL.md` are written in Chinese;
 - **流股层字段全表**：`Output` 下 6 个 `RES_*` 直接标量与 `SOURCE`/`DESTINATION`、三个焓字段 `MIXED` 下钻、`X/Y/MASSFLOW3` 组分目录、`STRM_UPP` 下 `PBUB`/`MUMX`/`CPMX`/`KMX` 候选路径与层深（相态在 `MIXED` 后）、下钻白名单与空分支回退规则、`MW` 分子量回退路径；
 - **设备层与分类型字段**：通用热负荷/功率/面积候选字段、连接关系四级来源与 `Name`/`Value` 颠倒对照、HeatX 专有 `HX_*`、泵块 `IN_PRES`（压升）/`RHO_LIQ`（摩尔密度）与进口流股拼接口径、塔逐板五字段数组按子键对齐读法；
 - **公用工程、运行状态与组分 CAS 层**：`Utilities` 的 `Output` 六项与 `UTILITY_TYPE` 三候选、Run-Status 状态码与脱敏字段、撕裂流四平行数组、`\Data\Components` 6 个候选父路径；文末附可直接复用并验证过的最小下钻读取代码骨架。字段名已脚本核对源码常量无遗漏。
+- **端口噪声过滤与版本自适应（§3.2 补充、§9）**：端口流股名集合匹配滤除 `CALC_NSHELLS=NO` 噪声、`SOURCE/DESTINATION` 判边界流股；V11/V12.1/V15 实测布局差异对照与「不写死版本号」的四层自适应读取链（有序候选 → 白名单下钻 → 有界关键字扫描 → 诚实降级）。
 
 ---
 
 ## 辅助脚本（`scripts/`）
 
-两个脚本只在真正连接 Aspen 时才惰性加载 `pywin32`，纯函数核心支持在任意平台（含 Linux CI）直接运行 `--self-test`。
+三个脚本只在真正连接 Aspen 时才惰性加载 `pywin32`，纯函数核心支持在任意平台（含 Linux CI）直接运行 `--self-test`。
 
 ### 1. Aspen 收敛状态只读体检：`scripts/aspen_check.py`
 
@@ -105,6 +107,29 @@ python scripts/aspen_flowsheet_audit.py --json extracted_data.json
 ```
 
 离线 JSON 格式即脚本 `--dump` 保存的快照结构（`codes`、`run2_return`、`blocks`、`streams`、`connections`；流股标量键为 `temp_c`/`pres_bar`/`mass_flow_kgh`/`mole_flow_kmolh`/`vap_frac`/`volume_flow_m3h`/`stream_type` 等带明确单位后缀的键，详见脚本 docstring）。退出码：`0` = 无 error 级问题；`2` = 存在 error 级问题（如模型未跑出结果或悬空流股引用）；`1` = 脚本异常。
+
+### 3. 只读数据树与物性落点探针：`scripts/aspen_node_probe.py`
+
+遇到字段返回 `None`、容器标志值 `1`、单位对不上，或 V11/V12.1/V15 布局拿不准时，用它只读探测字段在数据树里的真实落点与层深（**绝不自动 Reinit / Run，附着模式绝不 Quit 用户实例**）：
+
+- `--stream <位号>`（可重复）：探测流股 `Output` 基础标量、焓 `HMX*` 下钻落点，以及 `PBUB`/`MUMX`/`CPMX`/`KMX` 命中的精确叶子路径、`relative_to_output` 相对路径、层数、`UnitString` 和值；未命中的物性单独列入 `missing_properties` 并给出物性集检查提示。
+- `--block <位号>`（可重复）：读取模块类型 `AttributeValue(6)` 与常见 `Output`/`Input` 字段实际存在的路径、单位与值。
+- `--inspect <路径> [--depth 1]`：列出某路径下子节点名称/单位/值，硬限制深度 ≤3、访问节点预算，防误扫整树；`--find <关键字> --under <限定根路径>`：只在指定子树下搜节点名（两者必须一起用）。
+- `--json <路径>` 保存完整 JSON（模型路径自动脱敏为文件名）；`--no-values` 省略所有数值只输出路径/结构/单位，可安全发给他人排查路径；`--model <关键字>` 在同时打开多个模型时指定附着对象（支持 `.apt` moniker）。
+
+```text
+python scripts/aspen_node_probe.py --self-test
+
+# 附着已打开的 Aspen（多个模型开着时用 --model 关键字指定）
+python scripts/aspen_node_probe.py --attach --model plant --stream S1 --block P101
+
+# 查某物性在哪一层、单位是什么，并导出不含数值的可分享排查文件
+python scripts/aspen_node_probe.py --attach --stream S1 --json probe.json --no-values
+```
+
+退出码：`0` = 探测正常执行；`1` = 连接/脚本异常；`2` = 参数用法错误（argparse 标准用法错误码）。详细路径原理配合 [`references/04`](references/04-data-tree-layer-field-map.md) 查阅。
+
+---
 
 ## 作为 Agent Skill 使用
 

@@ -95,6 +95,11 @@ description: 面向用代码/AI 开发 Aspen Plus 软件与自动化工具的工
    - **泡点 `VFRAC` 残差与体积流量**：泡点液体 `PBUB≈p_in` 时 `VFRAC` 可能残留微小非零值（实测 0.000982），此时流股 `vol_flow` 是两相总体积（645.79 m³/h）而泵块 `VFLOW` 是液体体积（281.41 m³/h），相差 2.3 倍——两个字段分开命名、偏差 >1% 告警，提示写清 `vap_frac` 原值。
    - **按需补物性缓存契约**：工作线程先 `CoInitialize`；只有 Aspen 实测值写缓存（反推 `cp` 在返回层算并标 derived）；**三物性全 NULL 的缓存行拒写库**；模型只输出部分物性时区分「单位认不出」与「未输出」并防每次开面板重复空读；旧快照缺物性是因为读取当时未开物性输出，应引导重读新快照而非只改当前 Aspen 设置。
 
+8. **读数交叉自洽与版本自适应（详见 `references/03` §9、`references/04` §3.2/§9）**：
+   - 读数防「读错节点但数字像真的」：泵 `IN_PRES` 压升折水头 `Δp×10⁵/(ρg)` 应对 `HEAD_CAL`（实测吻合到 0.00 m 级）；`RHO_LIQ` 是摩尔密度须乘 `MW_LIQ`；`HMX_MASS` 质量焓×m 应约等于 `HMX_FLOW` 流率（不可再乘流量）；单相换热器 `HMX_FLOW` 进出口差 `ΔH` 对 `QCALC`（实测误差 0.00%）；压缩机 `ΔH` 比轴功率少约 5% 是效率口径差（0.95）**不是读错**，别改数去凑。
+   - **连接噪声过滤与边界流股**：`Input/Output` 候选字段的子键 Name 或 Value 必须命中已知流股名集合才算端口连接（滤掉 `CALC_NSHELLS=NO` 类文本噪声）；流股 `SOURCE` 空=进料边界、`DESTINATION` 空=产品边界。
+   - **自适应优于版本硬编码**：不写 `if version == "V11"` 决定路径，用「有序候选路径短路 → 白名单下钻吸收层数差异 → 有界关键字扫描兜自定义物性集名 → 读不到留 None 并附 `hit_path`/原单位自诊断」；`VERNO` 只记日志。遇到陌生版本先跑 `aspen_node_probe.py` 查实际落点。
+
 ## 数据契约、MCP/stdio 暴露给 AI 的通用坑（详见 `references/03` §7）
 
 - 导出 JSON 字段名自带单位后缀（如 `pressure_bar`、`mass_flow_kgh`）并统一换算；物性缓存附带求值温度/压力防陈旧。
@@ -107,3 +112,4 @@ description: 面向用代码/AI 开发 Aspen Plus 软件与自动化工具的工
 |---|---|---|
 | `scripts/aspen_check.py` | Aspen 收敛状态只读体检，严格区分 ok / warning / error / empty（防全 None 假绿勾与 Run2 返回值误判） | `python scripts/aspen_check.py --file D:\models\plant.bkp --run`（加 `--attach` 只读附着已开模型；`--self-test` 离线自测） |
 | `scripts/aspen_flowsheet_audit.py` | 运行与数据读取完整性检查：在收敛判级基础上检查物料流股标量完整性与数值类型、压力/汽化率范围、悬空流股/未知模块引用、方向与重复边、HeatX 冷热侧 `side` 是否齐全 | `python scripts/aspen_flowsheet_audit.py --file D:\models\plant.bkp --run --dump data.json`（或 `--json data.json` 离线复查；`--self-test` 离线自测） |
+| `scripts/aspen_node_probe.py` | 只读数据树与物性落点探针：探测流股 `PBUB/MUMX/CPMX/KMX` 真实命中路径与层数、列出任意路径子节点与单位、有预算搜索字段（绝不自动 Run，支持 `--no-values` 无值导出） | `python scripts/aspen_node_probe.py --attach --stream S1 --block P1`（多模型加 `--model`；`--inspect <路径>` 或 `--find <词> --under <根>`；`--self-test` 离线自测） |
